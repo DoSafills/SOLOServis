@@ -12,6 +12,7 @@ import {
   type SearchProductsParams,
 } from "../../services/api/search";
 import ProductCard from "../../components/products/ProductCard";
+import RangeFilter from "../../components/common/RangeFilter";
 import {
   Breadcrumb,
   EmptyState,
@@ -22,7 +23,6 @@ import {
 import {
   PRODUCT_CATEGORY_TREE,
   findProductCategoryPath,
-  getProductCategoryLeafSlugs,
   getProductCategorySlugName,
   isProductCategorySlug,
   type ProductCategoryGroup,
@@ -32,7 +32,6 @@ import {
 import {
   type SessionStorageCodec,
   nullablePositiveIntegerSessionCodec,
-  nullableStringSessionCodec,
   positiveIntegerSessionCodec,
   stringSessionCodec,
   useSessionStorageState,
@@ -98,6 +97,114 @@ function getPriceRangeError(min: string, max: string): string | null {
   return null;
 }
 
+/**
+ * Valida un rango numérico de atributo antes de consultar la API. Recibe los
+ * límites, la etiqueta y la definición de la faceta; devuelve un mensaje en
+ * español cuando el valor no es finito, no es entero o queda fuera de rango.
+ */
+function getAttributeRangeError(
+  min: string,
+  max: string,
+  label: string,
+  attribute: SearchFacets["attributes"][number],
+): string | null {
+  const minimum = min.trim() === "" ? null : Number(min);
+  const maximum = max.trim() === "" ? null : Number(max);
+  const integer = attribute.dataType === "integer";
+  if (
+    (minimum !== null && !Number.isFinite(minimum)) ||
+    (maximum !== null && !Number.isFinite(maximum))
+  ) {
+    return `${label} debe ser un número válido.`;
+  }
+  if (
+    (integer && minimum !== null && !Number.isInteger(minimum)) ||
+    (integer && maximum !== null && !Number.isInteger(maximum))
+  ) {
+    return `${label} debe usar números enteros.`;
+  }
+  if (
+    (attribute.min !== undefined && minimum !== null && minimum < attribute.min) ||
+    (attribute.max !== undefined && maximum !== null && maximum > attribute.max)
+  ) {
+    return `${label} está fuera del rango disponible.`;
+  }
+  if (minimum !== null && maximum !== null && minimum > maximum) {
+    return `El mínimo de ${label} no puede ser mayor que el máximo.`;
+  }
+  return null;
+}
+
+interface FilterCheckboxProps {
+  checked: boolean;
+  label: string;
+  count?: number;
+  onChange: (checked: boolean) => void;
+}
+
+/**
+ * Muestra una opción de filtro con el mismo aspecto de las categorías. Recibe
+ * su estado, etiqueta, conteo opcional y manejador de cambio; devuelve una
+ * casilla accesible con fondo, foco y marca coherentes con la selección actual.
+ */
+function FilterCheckbox({ checked, label, count, onChange }: FilterCheckboxProps) {
+  return (
+    <label
+      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-within:ring-2 focus-within:ring-prime/40 ${
+        checked
+          ? "bg-prime-muted font-semibold text-prime"
+          : "text-muted-2 hover:bg-surface-2 hover:text-text"
+      }`}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(event) => onChange(event.target.checked)}
+          className="sr-only"
+        />
+        <span
+          aria-hidden="true"
+          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+            checked ? "border-prime bg-prime text-[#181714]" : "border-bd bg-surface-2"
+          }`}
+        >
+          {checked && (
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path
+                d="m3.5 8 3 3 6-6"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </span>
+        <span>
+          {label}
+          {count !== undefined ? ` (${count})` : ""}
+        </span>
+      </span>
+    </label>
+  );
+}
+
+/**
+ * Copia un estado de filtros para evitar compartir conjuntos y objetos mutables
+ * entre los valores aplicados y los borradores. Recibe el estado original y
+ * devuelve una copia independiente.
+ */
+const cloneProductFilters = (filters: ProductFilterState): ProductFilterState => ({
+  ...filters,
+  selectedBrands: new Set(filters.selectedBrands),
+  selectedStores: new Set(filters.selectedStores),
+  selectedAttributes: { ...filters.selectedAttributes },
+  attributeRanges: Object.fromEntries(
+    Object.entries(filters.attributeRanges).map(([key, range]) => [key, { ...range }]),
+  ),
+});
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -159,11 +266,54 @@ const productFiltersSessionCodec: SessionStorageCodec<Record<string, ProductFilt
     ),
 };
 
+/**
+ * Restaura categorías múltiples y acepta también el valor único guardado por
+ * versiones anteriores. Recibe el JSON de sesión y devuelve slugs únicos.
+ */
+const productCategorySlugsSessionCodec: SessionStorageCodec<string[]> = {
+  decode: (value) => {
+    if (typeof value === "string") return value ? [value] : undefined;
+    if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item)) {
+      return undefined;
+    }
+    const slugs = [...new Set(value)];
+    return slugs.length > 0 ? slugs : undefined;
+  },
+  encode: (value) => value,
+};
+
 const normalizeCategoryKey = (value: string) =>
   value
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLocaleLowerCase("es");
+
+/**
+ * Resuelve la categoría de una ruta a un slug del árbol, aunque la navegación
+ * use su nombre visible o ids legacy. Recibe la categoría y su contexto y
+ * devuelve el slug NV1/NV2/NV3, o null si no pertenece al árbol.
+ */
+const resolveRouteCategorySlug = (
+  category: string | undefined,
+  categoryContext: string | undefined,
+): string | null => {
+  if (category && isProductCategorySlug(category)) return category;
+
+  const routeNames = [category, categoryContext]
+    .filter((value): value is string => Boolean(value))
+    .map(normalizeCategoryKey);
+  for (const routeName of routeNames) {
+    for (const section of PRODUCT_CATEGORY_TREE) {
+      if (normalizeCategoryKey(section.name) === routeName) return section.slug;
+      for (const group of section.children) {
+        if (normalizeCategoryKey(group.name) === routeName) return group.slug;
+        const leaf = group.children.find((item) => normalizeCategoryKey(item.name) === routeName);
+        if (leaf) return leaf.slug;
+      }
+    }
+  }
+  return null;
+};
 
 export default function SearchResultsPage({
   query,
@@ -203,8 +353,8 @@ export default function SearchResultsPage({
   );
   const activeProductGroup = productGroup ?? "all";
   // El backend acepta slugs NV1/NV2/NV3 en `category`; las rutas antiguas
-  // usan productGroup=home|technology, que también se traducen a slug.
-  const routeCategorySlug = category && isProductCategorySlug(category) ? category : null;
+  // usan productGroup=home|technology o nombres visibles, que también se traducen.
+  const routeCategorySlug = resolveRouteCategorySlug(category, categoryContext);
   const legacyGroupSlugs: Record<string, string> = { home: "hogar", technology: "tecnologia" };
   const groupScopeSlug =
     legacyGroupSlugs[activeProductGroup] ??
@@ -226,7 +376,7 @@ export default function SearchResultsPage({
   const [loadedSearchKey, setLoadedSearchKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [errorOpen, setErrorOpen] = useState(false);
-  const [errorSource, setErrorSource] = useState<"price" | "search" | null>(null);
+  const [errorSource, setErrorSource] = useState<"filters" | "search" | null>(null);
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [categories, setCategories] = useState<ApiProductCategory[]>([]);
   const [categoriesLoaded, setCategoriesLoaded] = useState(false);
@@ -236,10 +386,10 @@ export default function SearchResultsPage({
     () => categoryId ?? null,
     nullablePositiveIntegerSessionCodec,
   );
-  const [selectedCategorySlug, setSelectedCategorySlug] = useSessionStorageState(
+  const [selectedCategorySlugs, setSelectedCategorySlugs] = useSessionStorageState<string[]>(
     `${sessionKey}:category-slug`,
-    () => null,
-    nullableStringSessionCodec,
+    () => (routeCategorySlug ? [routeCategorySlug] : []),
+    productCategorySlugsSessionCodec,
   );
   const [searchAttempt, setSearchAttempt] = useState(0);
   const hasCategoryContext =
@@ -253,8 +403,12 @@ export default function SearchResultsPage({
     categoryId === undefined &&
     !isMultiCategoryView &&
     selectedCategory === null &&
-    selectedCategorySlug === null;
-  const showCategoryFilter = !hasCategoryContext || isGroupedProductsView;
+    selectedCategorySlugs.length === 0;
+  const showCategoryFilter =
+    !hasCategoryContext || isGroupedProductsView || routeCategorySlug !== null;
+  const [categoryFiltersOpen, setCategoryFiltersOpen] = useState(
+    isGroupedProductsView || routeCategorySlug !== null,
+  );
   const groupCategoryLabel = groupScopeSlug
     ? (getProductCategorySlugName(groupScopeSlug) ?? "Categorías")
     : "Categorías";
@@ -271,6 +425,9 @@ export default function SearchResultsPage({
   } = activeFilters;
   const [priceMinDraft, setPriceMinDraft] = useState(priceMin);
   const [priceMaxDraft, setPriceMaxDraft] = useState(priceMax);
+  const [attributeRangeDrafts, setAttributeRangeDrafts] = useState(
+    () => cloneProductFilters(activeFilters).attributeRanges,
+  );
 
   /**
    * Mezcla filtros del grupo activo, cierra errores previos y vuelve a la
@@ -303,21 +460,13 @@ export default function SearchResultsPage({
   };
 
   /**
-   * Aplica los borradores de precio solo cuando la persona pulsa el botón.
-   * Recibe ningún argumento, valida el rango en el navegador y no consulta la
-   * API si el mínimo supera al máximo.
+   * Muestra una validación local sin enviar la consulta inválida. Recibe el
+   * mensaje en español y no devuelve nada.
    */
-  const applyPriceFilters = () => {
-    const nextMin = priceMinDraft.trim();
-    const nextMax = priceMaxDraft.trim();
-    const validationError = getPriceRangeError(nextMin, nextMax);
-    if (validationError) {
-      setError(validationError);
-      setErrorOpen(true);
-      setErrorSource("price");
-      return;
-    }
-    updateActiveFilters({ priceMin: nextMin, priceMax: nextMax });
+  const showFilterError = (message: string) => {
+    setError(message);
+    setErrorOpen(true);
+    setErrorSource("filters");
   };
 
   useEffect(() => {
@@ -346,18 +495,30 @@ export default function SearchResultsPage({
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [filtersOpen]);
 
+  const appliedCategoryRefs = useMemo(
+    () =>
+      routeCategorySlug
+        ? selectedCategorySlugs
+        : isMultiCategoryView
+          ? (categoryIds ?? [])
+          : selectedCategorySlugs,
+    [categoryIds, isMultiCategoryView, routeCategorySlug, selectedCategorySlugs],
+  );
+  const usesMultipleCategorySearch = appliedCategoryRefs.length > 1;
   const searchParams = useMemo<SearchProductsParams>(() => {
     const attributes: NonNullable<SearchProductsParams["attributes"]> = {};
-    for (const [key, value] of Object.entries(activeFilters.selectedAttributes)) {
-      attributes[key] = { value };
-    }
-    for (const [key, range] of Object.entries(activeFilters.attributeRanges)) {
-      if (range.min || range.max) {
-        attributes[key] = {
-          ...attributes[key],
-          ...(range.min ? { min: range.min } : {}),
-          ...(range.max ? { max: range.max } : {}),
-        };
+    if (!usesMultipleCategorySearch) {
+      for (const [key, value] of Object.entries(activeFilters.selectedAttributes)) {
+        attributes[key] = { value };
+      }
+      for (const [key, range] of Object.entries(activeFilters.attributeRanges)) {
+        if (range.min || range.max) {
+          attributes[key] = {
+            ...attributes[key],
+            ...(range.min ? { min: range.min } : {}),
+            ...(range.max ? { max: range.max } : {}),
+          };
+        }
       }
     }
     const categoryFromRoute = routeCategorySlug
@@ -367,20 +528,19 @@ export default function SearchResultsPage({
         )?.id;
     return {
       query,
-      category: isMultiCategoryView
+      category: usesMultipleCategorySearch
         ? undefined
-        : (selectedCategorySlug ??
+        : (selectedCategorySlugs[0] ??
           selectedCategory ??
           categoryId ??
-          routeCategorySlug ??
-          categoryFromRoute),
+          (routeCategorySlug ? undefined : categoryFromRoute)),
       brandIds: [...activeFilters.selectedBrands],
       storeIds: [...activeFilters.selectedStores],
       minPrice: activeFilters.priceMin || undefined,
       maxPrice: activeFilters.priceMax || undefined,
       available: activeFilters.availableOnly || undefined,
       attributes,
-      sort,
+      sort: usesMultipleCategorySearch && sort.startsWith("attribute_") ? "name" : sort,
       limit: pageSize,
       offset: (page - 1) * pageSize,
     };
@@ -389,18 +549,18 @@ export default function SearchResultsPage({
     categories,
     category,
     categoryId,
-    isMultiCategoryView,
     page,
     pageSize,
     query,
     routeCategorySlug,
     selectedCategory,
-    selectedCategorySlug,
+    selectedCategorySlugs,
     sort,
+    usesMultipleCategorySearch,
   ]);
   const searchRequestKey = JSON.stringify([
     searchParams,
-    categoryIds,
+    appliedCategoryRefs,
     searchAttempt,
     groupScopeSlug,
     isGroupedProductsView,
@@ -428,22 +588,16 @@ export default function SearchResultsPage({
           categoryError ?? `No se encontró la categoría "${category}" en el catálogo.`,
         );
       }
-      return Promise.all(
-        isMultiCategoryView
-          ? [
-              searchProductsAcrossCategories(searchParams, categoryIds ?? []),
-              getSearchFacetsAcrossCategories(searchParams, categoryIds ?? []),
-            ]
-          : isGroupedProductsView
-            ? [
-                searchProducts({ ...searchParams, category: groupScopeSlug ?? undefined }),
-                getSearchFacets({ ...searchParams, category: groupScopeSlug ?? undefined }),
-              ]
-            : [searchProducts(searchParams), getSearchFacets(searchParams)],
-      );
+      if (usesMultipleCategorySearch) {
+        return searchProductsAcrossCategories(searchParams, appliedCategoryRefs);
+      }
+      if (isGroupedProductsView) {
+        return searchProducts({ ...searchParams, category: groupScopeSlug ?? undefined });
+      }
+      return searchProducts(searchParams);
     };
     loadResults()
-      .then(async ([result, nextFacets]) => {
+      .then(async (result) => {
         const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
         if (page > lastPage) {
           if (!cancelled) setPage(lastPage);
@@ -457,7 +611,6 @@ export default function SearchResultsPage({
         if (!cancelled) {
           setProducts(validDetails);
           setResultTotal(result.total);
-          setFacets(nextFacets);
           setError(null);
           setErrorOpen(false);
           setErrorSource(null);
@@ -480,14 +633,15 @@ export default function SearchResultsPage({
       cancelled = true;
     };
   }, [
+    appliedCategoryRefs,
     categoriesLoaded,
     categories,
     category,
     categoryError,
     categoryIds,
     groupScopeSlug,
-    isMultiCategoryView,
     isGroupedProductsView,
+    isMultiCategoryView,
     page,
     pageSize,
     routeCategorySlug,
@@ -495,14 +649,19 @@ export default function SearchResultsPage({
     searchAttempt,
     searchRequestKey,
     setPage,
+    usesMultipleCategorySearch,
   ]);
 
   const selectedCategoryName = categories.find((cat) => cat.id === selectedCategory)?.name ?? "";
-  const routeCategoryName = routeCategorySlug
-    ? getProductCategorySlugName(routeCategorySlug)
-    : null;
-  const selectedDynamicCategoryName =
-    dynamicCategories.find((item) => item.slug === selectedCategorySlug)?.name ?? "";
+  const selectedDynamicCategoryName = selectedCategorySlugs
+    .map(
+      (slug) =>
+        getProductCategorySlugName(slug) ??
+        dynamicCategories.find((item) => item.slug === slug)?.name,
+    )
+    .filter((name): name is string => Boolean(name))
+    .join(", ");
+  const legacyCategoryLabel = routeCategorySlug ? null : (category ?? categoryContext);
   const getCategoryPath = (categoryIdValue: number) => {
     const path: ApiProductCategory[] = [];
     let current = categories.find((item) => item.id === categoryIdValue);
@@ -513,38 +672,186 @@ export default function SearchResultsPage({
     }
     return path.reverse();
   };
-  // Las hojas del grupo abierto acotan los atributos específicos; sin grupo
-  // (o con una hoja elegida) se ofrecen todas las categorías con atributos.
-  const groupLeafSlugs = groupScopeSlug ? getProductCategoryLeafSlugs(groupScopeSlug) : null;
-  const availableDynamicCategories =
-    selectedCategorySlug !== null || !groupLeafSlugs
-      ? dynamicCategories
-      : dynamicCategories.filter((item) => groupLeafSlugs.includes(item.slug));
-  const attributeCategorySlug = dynamicCategories.some((item) => item.slug === selectedCategorySlug)
-    ? selectedCategorySlug
-    : "";
-  const selectCategory = (nextCategory: number | null) => {
-    if (nextCategory === selectedCategory && selectedCategorySlug === null) return;
-    setLoading(true);
-    setError(null);
-    setPage(1);
-    setSort("name");
-    setSelectedCategorySlug(null);
-    setSelectedCategory(nextCategory);
-    updateActiveFilters({ selectedAttributes: {}, attributeRanges: {} });
-  };
-  const selectDynamicCategory = (slug: string) => {
-    setPage(1);
-    setSort("name");
+  const facetCategoryRefs = useMemo(
+    () =>
+      routeCategorySlug
+        ? selectedCategorySlugs
+        : isMultiCategoryView
+          ? (categoryIds ?? [])
+          : selectedCategorySlugs,
+    [categoryIds, isMultiCategoryView, routeCategorySlug, selectedCategorySlugs],
+  );
+  const usesMultipleFacetCategories = facetCategoryRefs.length > 1;
+  const facetParams = useMemo<SearchProductsParams>(() => {
+    const categoryFromRoute = routeCategorySlug
+      ? undefined
+      : categories.find(
+          (item) => normalizeCategoryKey(item.name) === normalizeCategoryKey(category ?? ""),
+        )?.id;
+    return {
+      query,
+      category: usesMultipleFacetCategories
+        ? undefined
+        : (facetCategoryRefs[0] ??
+          selectedCategory ??
+          categoryId ??
+          (routeCategorySlug ? undefined : categoryFromRoute)),
+      sort: "name",
+      limit: pageSize,
+    };
+  }, [
+    categories,
+    category,
+    categoryId,
+    facetCategoryRefs,
+    pageSize,
+    query,
+    routeCategorySlug,
+    selectedCategory,
+    usesMultipleFacetCategories,
+  ]);
+
+  useEffect(() => {
+    if ((isMultiCategoryView || (Boolean(category) && !routeCategorySlug)) && !categoriesLoaded) {
+      return;
+    }
+    let cancelled = false;
+    const groupedFacetScope =
+      groupScopeSlug !== null &&
+      !category &&
+      categoryId === undefined &&
+      !isMultiCategoryView &&
+      selectedCategorySlugs.length === 0 &&
+      selectedCategory === null;
+    const loadFacets = usesMultipleFacetCategories
+      ? getSearchFacetsAcrossCategories(facetParams, facetCategoryRefs)
+      : getSearchFacets({
+          ...facetParams,
+          category: groupedFacetScope ? groupScopeSlug : facetParams.category,
+        });
+    loadFacets
+      .then((nextFacets) => {
+        if (!cancelled) setFacets(nextFacets);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setFacets(null);
+          console.error("No se pudieron cargar las opciones de filtros.", err);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    categoriesLoaded,
+    category,
+    categoryId,
+    facetCategoryRefs,
+    selectedCategorySlugs.length,
+    facetParams,
+    groupScopeSlug,
+    isMultiCategoryView,
+    routeCategorySlug,
+    selectedCategory,
+    usesMultipleFacetCategories,
+  ]);
+
+  /**
+   * Alterna una categoría y actualiza los resultados de inmediato. Recibe el
+   * slug, evita selecciones padre/hijo solapadas y limpia atributos que ya no
+   * corresponden a la nueva selección.
+   */
+  const toggleCategory = (slug: string) => {
+    let next: string[];
+    if (selectedCategorySlugs.includes(slug)) {
+      next = selectedCategorySlugs.filter((item) => item !== slug);
+    } else {
+      const selectedPath = findProductCategoryPath(slug)?.map((item) => item.slug) ?? [];
+      next = [
+        ...selectedCategorySlugs.filter((item) => {
+          const itemPath = findProductCategoryPath(item)?.map((node) => node.slug) ?? [];
+          return !itemPath.includes(slug) && !selectedPath.includes(item);
+        }),
+        slug,
+      ];
+    }
     setSelectedCategory(null);
-    setSelectedCategorySlug(slug || null);
+    setSelectedCategorySlugs(next);
+    setSort("name");
+    setAttributeRangeDrafts({});
     updateActiveFilters({ selectedAttributes: {}, attributeRanges: {} });
   };
 
   const brands = facets?.brands ?? [];
-  const attributeFacets = selectedCategorySlug ? (facets?.attributes ?? []) : [];
+  const attributeFacets = selectedCategorySlugs.length === 1 ? (facets?.attributes ?? []) : [];
   const paginated = products;
+  const rawPriceMin = Number(facets?.price.min ?? 0);
+  const rawPriceMax = Number(facets?.price.max ?? rawPriceMin);
+  const priceRangeMin = Number.isFinite(rawPriceMin) && rawPriceMin >= 0 ? rawPriceMin : 0;
+  const priceRange = {
+    min: priceRangeMin,
+    max: Number.isFinite(rawPriceMax) && rawPriceMax >= priceRangeMin ? rawPriceMax : priceRangeMin,
+  };
 
+  /**
+   * Aplica el rango de precio elegido en tiempo real. Recibe ambos extremos,
+   * limpia el filtro cuando ocupa todo el rango disponible y valida antes de
+   * consultar; no devuelve nada.
+   */
+  const updatePriceRange = (nextMinValue: string, nextMaxValue: string) => {
+    const nextMin = Number(nextMinValue) <= priceRange.min ? "" : nextMinValue;
+    const nextMax = Number(nextMaxValue) >= priceRange.max ? "" : nextMaxValue;
+    setPriceMinDraft(nextMin);
+    setPriceMaxDraft(nextMax);
+    const validationError = getPriceRangeError(nextMin, nextMax);
+    if (validationError) {
+      showFilterError(validationError);
+      return;
+    }
+    setError(null);
+    setErrorOpen(false);
+    updateActiveFilters({ priceMin: nextMin, priceMax: nextMax });
+  };
+
+  /**
+   * Aplica el rango de un atributo numérico en tiempo real. Recibe la faceta y
+   * ambos extremos, limpia el filtro al ocupar todo su rango y valida antes de
+   * consultar; no devuelve nada.
+   */
+  const updateAttributeRange = (
+    attribute: SearchFacets["attributes"][number],
+    nextMinValue: string,
+    nextMaxValue: string,
+  ) => {
+    const attributeMin = attribute.min ?? 0;
+    const attributeMax = attribute.max ?? attributeMin;
+    const nextRange = {
+      min: Number(nextMinValue) <= attributeMin ? "" : nextMinValue,
+      max: Number(nextMaxValue) >= attributeMax ? "" : nextMaxValue,
+    };
+    setAttributeRangeDrafts((previous) => ({ ...previous, [attribute.key]: nextRange }));
+    const validationError = getAttributeRangeError(
+      nextRange.min,
+      nextRange.max,
+      attribute.label,
+      attribute,
+    );
+    if (validationError) {
+      showFilterError(validationError);
+      return;
+    }
+    setError(null);
+    setErrorOpen(false);
+    updateActiveFiltersWith((filters) => ({
+      ...filters,
+      attributeRanges: { ...filters.attributeRanges, [attribute.key]: nextRange },
+    }));
+  };
+
+  /**
+   * Alterna una marca y actualiza los resultados de inmediato. Recibe el
+   * identificador de la marca y no devuelve nada.
+   */
   const toggleBrand = (brandId: number) => {
     updateActiveFiltersWith((current) => {
       const selectedBrands = new Set(current.selectedBrands);
@@ -554,6 +861,10 @@ export default function SearchResultsPage({
     });
   };
 
+  /**
+   * Alterna una tienda y actualiza los resultados de inmediato. Recibe el
+   * identificador de la tienda y no devuelve nada.
+   */
   const toggleStore = (storeId: number) => {
     updateActiveFiltersWith((current) => {
       const selectedStores = new Set(current.selectedStores);
@@ -563,6 +874,10 @@ export default function SearchResultsPage({
     });
   };
 
+  /**
+   * Alterna un valor de atributo y actualiza los resultados de inmediato.
+   * Recibe la clave del atributo y su valor, y no devuelve nada.
+   */
   const toggleAttributeValue = (key: string, value: string) => {
     updateActiveFiltersWith((current) => {
       const selectedAttributes = { ...current.selectedAttributes };
@@ -573,38 +888,35 @@ export default function SearchResultsPage({
   };
 
   /**
-   * Limpia los filtros aplicados y los borradores de precio para devolver la
+   * Limpia los filtros aplicados y los borradores numéricos para devolver la
    * búsqueda a su estado inicial. No recibe argumentos ni devuelve nada.
    */
   const clearFilters = () => {
+    const cleared = cloneProductFilters(emptyFilters);
     setPriceMinDraft("");
     setPriceMaxDraft("");
-    updateActiveFilters({ ...emptyFilters });
-    if (showCategoryFilter) {
-      selectCategory(null);
-      setSelectedCategorySlug(null);
-    }
+    setAttributeRangeDrafts({});
+    setSelectedCategory(null);
+    setSelectedCategorySlugs([]);
+    setSort("name");
+    updateActiveFilters(cleared);
   };
 
   /**
-   * Pinta un nodo del árbol NV (NV1, NV2 o NV3) y sus hijos. Seleccionarlo
-   * filtra la búsqueda con `category=<slug>`, que el backend resuelve con
-   * todos sus descendientes.
-   * @param node Nodo del árbol a pintar.
-   * @param depth Profundidad para la sangría.
-   * @returns El bloque del nodo con sus hijos.
+   * Pinta un nodo del árbol NV (NV1, NV2 o NV3) y sus hijos. Recibe el nodo y su
+   * profundidad; alterna la selección sin ocultar las demás categorías.
    */
   const renderCategoryOption = (
     node: ProductCategorySection | ProductCategoryGroup | ProductCategoryLeaf,
     depth = 0,
   ) => {
-    const selected = selectedCategorySlug === node.slug && selectedCategory === null;
+    const selected = selectedCategorySlugs.includes(node.slug);
     return (
       <div key={node.slug}>
         <button
           type="button"
           aria-pressed={selected}
-          onClick={() => selectDynamicCategory(node.slug)}
+          onClick={() => toggleCategory(node.slug)}
           style={{ marginLeft: `${depth * 12}px` }}
           className={`flex w-[calc(100%-0.75rem)] items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
             selected
@@ -628,13 +940,15 @@ export default function SearchResultsPage({
     ).length +
     Number(Boolean(priceMin || priceMax)) +
     Number(availableOnly) +
-    Number(showCategoryFilter && (selectedCategory !== null || selectedCategorySlug !== null));
-  const priceFiltersChanged = priceMinDraft !== priceMin || priceMaxDraft !== priceMax;
-
+    Number(showCategoryFilter && selectedCategorySlugs.length);
   const renderFilters = () => (
     <div className="space-y-1">
       {showCategoryFilter && (
-        <details className="group border-b border-bd pb-3" open={isGroupedProductsView}>
+        <details
+          className="group border-b border-bd pb-3"
+          open={categoryFiltersOpen}
+          onToggle={(event) => setCategoryFiltersOpen(event.currentTarget.open)}
+        >
           <summary className="flex cursor-pointer list-none items-center justify-between py-3 text-sm font-semibold text-text">
             Categorías
             <span className="text-muted transition-transform group-open:rotate-180">⌄</span>
@@ -642,38 +956,25 @@ export default function SearchResultsPage({
           <div className="space-y-1 pb-2">
             <button
               type="button"
-              onClick={() => selectCategory(null)}
-              aria-pressed={selectedCategory === null && selectedCategorySlug === null}
+              onClick={() => {
+                setSelectedCategory(null);
+                setSelectedCategorySlugs([]);
+                setSort("name");
+                setAttributeRangeDrafts({});
+                updateActiveFilters({ selectedAttributes: {}, attributeRanges: {} });
+              }}
+              aria-pressed={selectedCategorySlugs.length === 0}
               className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
-                selectedCategory === null && selectedCategorySlug === null
+                selectedCategorySlugs.length === 0
                   ? "bg-prime-muted font-semibold text-prime"
                   : "text-muted-2 hover:bg-surface-2 hover:text-text"
               }`}
             >
               {isGroupedProductsView ? `Todo ${groupCategoryLabel}` : "Todas las categorías"}
-              {selectedCategory === null && selectedCategorySlug === null && (
-                <span aria-hidden="true">✓</span>
-              )}
+              {selectedCategorySlugs.length === 0 && <span aria-hidden="true">✓</span>}
             </button>
             {PRODUCT_CATEGORY_TREE.map((root) => renderCategoryOption(root))}
           </div>
-          {availableDynamicCategories.length > 0 && (
-            <label className="mt-2 block text-xs font-medium text-muted">
-              Atributos específicos
-              <select
-                value={attributeCategorySlug}
-                onChange={(event) => selectDynamicCategory(event.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-bd bg-surface-2 px-2.5 py-2 text-sm text-text focus:border-prime focus:outline-none"
-              >
-                <option value="">Sin atributos específicos</option>
-                {availableDynamicCategories.map((item) => (
-                  <option key={item.slug} value={item.slug}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           {categoryError && <p className="mt-2 text-xs text-warn">{categoryError}</p>}
         </details>
       )}
@@ -682,73 +983,32 @@ export default function SearchResultsPage({
         <summary className="flex cursor-pointer list-none items-center justify-between py-3 text-sm font-semibold text-text">
           Precio <span className="text-muted transition-transform group-open:rotate-180">⌄</span>
         </summary>
-        <div className="flex gap-2 pb-2 pt-1">
-          <label className="min-w-0 flex-1 text-xs text-muted">
-            Mínimo
-            <input
-              type="number"
-              min="0"
-              value={priceMinDraft}
-              onChange={(event) => setPriceMinDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  applyPriceFilters();
-                }
-              }}
-              placeholder="$0"
-              className="mt-1 w-full rounded-lg border border-bd bg-surface-2 px-2.5 py-2 text-sm text-text placeholder:text-muted focus:border-prime focus:outline-none"
-            />
-          </label>
-          <label className="min-w-0 flex-1 text-xs text-muted">
-            Máximo
-            <input
-              type="number"
-              min="0"
-              value={priceMaxDraft}
-              onChange={(event) => setPriceMaxDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  applyPriceFilters();
-                }
-              }}
-              placeholder="Sin límite"
-              className="mt-1 w-full rounded-lg border border-bd bg-surface-2 px-2.5 py-2 text-sm text-text placeholder:text-muted focus:border-prime focus:outline-none"
-            />
-          </label>
-        </div>
-        <button
-          type="button"
-          onClick={applyPriceFilters}
-          disabled={!priceFiltersChanged}
-          className="mb-2 w-full rounded-lg bg-gradient-to-r from-prime to-prime-dark px-3 py-2 text-sm font-semibold text-[#181714] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Aplicar precio
-        </button>
+        <RangeFilter
+          label="Precio"
+          min={priceRange.min}
+          max={priceRange.max}
+          step="any"
+          valueMin={priceMinDraft}
+          valueMax={priceMaxDraft}
+          prefix="$"
+          onChange={updatePriceRange}
+        />
       </details>
 
       <details className="group border-b border-bd pb-3">
         <summary className="flex cursor-pointer list-none items-center justify-between py-3 text-sm font-semibold text-text">
           Marca <span className="text-muted transition-transform group-open:rotate-180">⌄</span>
         </summary>
-        <div className="max-h-48 space-y-2 overflow-y-auto pb-2 pt-1">
+        <div className="max-h-48 space-y-1 overflow-y-auto pb-2 pt-1">
           {brands.length ? (
             brands.map((brand) => (
-              <label
+              <FilterCheckbox
                 key={brand.id}
-                className="flex cursor-pointer items-center gap-2 text-sm text-muted-2"
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedBrands.has(brand.id)}
-                  onChange={() => toggleBrand(brand.id)}
-                  className="accent-prime"
-                />
-                <span>
-                  {brand.name} ({brand.count})
-                </span>
-              </label>
+                checked={selectedBrands.has(brand.id)}
+                label={brand.name}
+                count={brand.count}
+                onChange={() => toggleBrand(brand.id)}
+              />
             ))
           ) : (
             <p className="text-xs text-muted">No hay marcas disponibles para estos resultados.</p>
@@ -761,22 +1021,15 @@ export default function SearchResultsPage({
           Tienda <span className="text-muted transition-transform group-open:rotate-180">⌄</span>
         </summary>
         {facets?.stores.length ? (
-          <div className="max-h-48 space-y-2 overflow-y-auto pb-2 pt-1">
+          <div className="max-h-48 space-y-1 overflow-y-auto pb-2 pt-1">
             {facets.stores.map((store) => (
-              <label
+              <FilterCheckbox
                 key={store.id}
-                className="flex cursor-pointer items-center gap-2 text-sm text-muted-2"
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedStores.has(store.id)}
-                  onChange={() => toggleStore(store.id)}
-                  className="accent-prime"
-                />
-                <span>
-                  {store.name} ({store.count})
-                </span>
-              </label>
+                checked={selectedStores.has(store.id)}
+                label={store.name}
+                count={store.count}
+                onChange={() => toggleStore(store.id)}
+              />
             ))}
           </div>
         ) : (
@@ -791,22 +1044,18 @@ export default function SearchResultsPage({
           Disponibilidad{" "}
           <span className="text-muted transition-transform group-open:rotate-180">⌄</span>
         </summary>
-        <label className="flex cursor-pointer items-center gap-2 pb-2 pt-1 text-sm text-muted-2">
-          <input
-            type="checkbox"
+        <div className="pb-2 pt-1">
+          <FilterCheckbox
             checked={availableOnly}
-            onChange={(event) => {
-              updateActiveFilters({ availableOnly: event.target.checked });
-            }}
-            className="accent-prime"
+            label="Solo disponibles"
+            onChange={(checked) => updateActiveFilters({ availableOnly: checked })}
           />
-          Solo disponibles
-        </label>
+        </div>
       </details>
 
       {attributeFacets.map((attribute) => {
         const numeric = attribute.dataType === "integer" || attribute.dataType === "decimal";
-        const range = attributeRanges[attribute.key] ?? { min: "", max: "" };
+        const range = attributeRangeDrafts[attribute.key] ?? { min: "", max: "" };
         return (
           <details key={attribute.key} className="group border-b border-bd pb-3">
             <summary className="flex cursor-pointer list-none items-center justify-between py-3 text-sm font-semibold text-text">
@@ -815,52 +1064,29 @@ export default function SearchResultsPage({
               <span className="text-muted transition-transform group-open:rotate-180">⌄</span>
             </summary>
             {numeric ? (
-              <div className="flex gap-2 pb-2 pt-1">
-                {(["min", "max"] as const).map((bound) => (
-                  <label key={bound} className="min-w-0 flex-1 text-xs text-muted">
-                    {bound === "min" ? "Mínimo" : "Máximo"}
-                    <input
-                      type="number"
-                      step={attribute.dataType === "integer" ? "1" : "any"}
-                      value={range[bound]}
-                      min={attribute.min}
-                      max={attribute.max}
-                      onChange={(event) =>
-                        updateActiveFiltersWith((current) => ({
-                          ...current,
-                          attributeRanges: {
-                            ...current.attributeRanges,
-                            [attribute.key]: {
-                              ...(current.attributeRanges[attribute.key] ?? { min: "", max: "" }),
-                              [bound]: event.target.value,
-                            },
-                          },
-                        }))
-                      }
-                      className="mt-1 w-full rounded-lg border border-bd bg-surface-2 px-2 py-2 text-sm text-text focus:border-prime focus:outline-none"
-                    />
-                  </label>
-                ))}
-              </div>
+              <RangeFilter
+                label={attribute.label}
+                min={attribute.min ?? 0}
+                max={attribute.max ?? attribute.min ?? 0}
+                step={attribute.dataType === "integer" ? 1 : "any"}
+                valueMin={range.min}
+                valueMax={range.max}
+                suffix={attribute.unit ? ` ${attribute.unit}` : ""}
+                maximumFractionDigits={attribute.dataType === "integer" ? 0 : 2}
+                onChange={(nextMin, nextMax) => updateAttributeRange(attribute, nextMin, nextMax)}
+              />
             ) : (
-              <div className="max-h-64 space-y-1.5 overflow-y-auto pb-2 pt-1">
+              <div className="max-h-64 space-y-1 overflow-y-auto pb-2 pt-1">
                 {(attribute.values ?? []).map(({ value, count }) => {
                   const stringValue = String(value);
                   return (
-                    <label
+                    <FilterCheckbox
                       key={stringValue}
-                      className="flex cursor-pointer items-start gap-2 text-xs text-muted-2"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedAttributes[attribute.key] === stringValue}
-                        onChange={() => toggleAttributeValue(attribute.key, stringValue)}
-                        className="mt-0.5 accent-prime"
-                      />
-                      <span>
-                        {stringValue} ({count})
-                      </span>
-                    </label>
+                      checked={selectedAttributes[attribute.key] === stringValue}
+                      label={stringValue}
+                      count={count}
+                      onChange={() => toggleAttributeValue(attribute.key, stringValue)}
+                    />
                   );
                 })}
               </div>
@@ -869,19 +1095,11 @@ export default function SearchResultsPage({
         );
       })}
 
-      {(selectedBrands.size > 0 ||
-        selectedStores.size > 0 ||
-        Object.keys(selectedAttributes).length > 0 ||
-        Object.keys(attributeRanges).some(
-          (key) => attributeRanges[key].min || attributeRanges[key].max,
-        ) ||
-        priceMin ||
-        priceMax ||
-        availableOnly ||
-        (showCategoryFilter && (selectedCategory !== null || selectedCategorySlug !== null))) && (
+      {activeFilterCount > 0 && (
         <button
+          type="button"
           onClick={clearFilters}
-          className="pt-3 text-xs font-semibold text-prime hover:text-prime-dark"
+          className="block pt-1 text-xs font-semibold text-prime hover:text-prime-dark"
         >
           Limpiar filtros
         </button>
@@ -889,9 +1107,10 @@ export default function SearchResultsPage({
     </div>
   );
   const categoryPath = selectedCategory === null ? [] : getCategoryPath(selectedCategory);
-  const routeCategoryPath = routeCategorySlug
-    ? (findProductCategoryPath(routeCategorySlug) ?? [])
-    : [];
+  const selectedCategoryPath =
+    selectedCategorySlugs.length === 1
+      ? (findProductCategoryPath(selectedCategorySlugs[0]) ?? [])
+      : [];
   const breadcrumbItems: Array<{ label: string; onClick?: () => void }> = [
     { label: "Inicio", onClick: () => navigate({ id: "home" }) },
     {
@@ -902,7 +1121,7 @@ export default function SearchResultsPage({
   if (activeProductGroup !== "all") {
     breadcrumbItems.push({
       label: groupCategoryLabel,
-      ...(selectedCategory !== null || selectedCategorySlug !== null
+      ...(selectedCategory !== null || selectedCategorySlugs.length > 0
         ? {
             onClick: () =>
               navigate({
@@ -916,10 +1135,10 @@ export default function SearchResultsPage({
         : {}),
     });
   }
-  for (const [index, node] of routeCategoryPath.entries()) {
+  for (const [index, node] of selectedCategoryPath.entries()) {
     breadcrumbItems.push({
       label: node.name,
-      ...(index < routeCategoryPath.length - 1
+      ...(index < selectedCategoryPath.length - 1
         ? {
             onClick: () =>
               navigate({
@@ -953,6 +1172,8 @@ export default function SearchResultsPage({
   }
   if (
     categoryContext &&
+    !routeCategorySlug &&
+    selectedCategorySlugs.length === 0 &&
     !breadcrumbItems.some(
       (item) => normalizeCategoryKey(item.label) === normalizeCategoryKey(categoryContext),
     )
@@ -1055,7 +1276,7 @@ export default function SearchResultsPage({
               >
                 Cerrar
               </button>
-              {errorSource !== "price" && (
+              {errorSource === "search" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1078,11 +1299,9 @@ export default function SearchResultsPage({
       <div className="mb-6 mt-5 flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-5">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-100">
-            {routeCategoryName ||
-              category ||
-              categoryContext ||
+            {selectedDynamicCategoryName ||
               selectedCategoryName ||
-              selectedDynamicCategoryName ||
+              legacyCategoryLabel ||
               (activeProductGroup !== "all"
                 ? groupCategoryLabel
                 : query
@@ -1179,7 +1398,7 @@ export default function SearchResultsPage({
 
       <div className="flex gap-6">
         {/* Sidebar filters (desktop) */}
-        <aside className="sticky top-24 hidden w-60 shrink-0 self-start rounded-2xl border border-bd bg-surface p-4 shadow-xl shadow-black/10 lg:block">
+        <aside className="sticky top-28 hidden max-h-[calc(100dvh-10rem)] w-60 shrink-0 self-start overflow-y-auto overscroll-contain rounded-2xl border border-bd bg-surface p-4 shadow-xl shadow-black/10 lg:block">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-text">Filtrar por</h2>
             {activeFilterCount > 0 && (
@@ -1208,7 +1427,7 @@ export default function SearchResultsPage({
               role="dialog"
               aria-modal="true"
               aria-labelledby="mobile-filters-title"
-              className="absolute bottom-0 right-0 top-0 w-80 max-w-[90vw] overflow-y-auto border-l border-bd bg-surface p-5 shadow-2xl"
+              className="absolute bottom-0 right-0 top-0 w-80 max-w-[90vw] overflow-y-auto overscroll-contain border-l border-bd bg-surface p-5 shadow-2xl"
             >
               <div className="mb-5 flex items-center justify-between">
                 <div>
@@ -1248,9 +1467,9 @@ export default function SearchResultsPage({
                 <button
                   type="button"
                   onClick={() => setFiltersOpen(false)}
-                  className="flex-1 rounded-lg bg-prime px-3 py-2.5 text-sm font-semibold text-[#181714] transition hover:bg-prime-dark"
+                  className="flex-1 rounded-lg bg-gradient-to-r from-prime to-prime-dark px-3 py-2.5 text-sm font-semibold text-[#181714] transition hover:brightness-110"
                 >
-                  Ver {resultTotal} resultados
+                  Ver resultados
                 </button>
               </div>
             </section>
