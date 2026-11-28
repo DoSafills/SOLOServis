@@ -88,6 +88,11 @@ interface ApiServiceComparison {
   services: Array<{ id: string }>;
 }
 
+/**
+ * Ejecuta una petición autenticada y renueva la sesión una vez ante un 401.
+ * Recibe la base, la ruta, las opciones y si puede reintentar; devuelve el
+ * cuerpo esperado o lanza un ApiError con mensajes aptos para la interfaz.
+ */
 export async function request<T>(
   baseUrl: string,
   path: string,
@@ -121,7 +126,7 @@ export async function request<T>(
   }
 
   if (!response.ok) {
-    let message = `${apiName}: error HTTP ${response.status} al consultar ${path}`;
+    let message = `No se pudo completar la solicitud (error ${response.status}).`;
     let fieldErrors: ApiFieldError[] = [];
     try {
       // problem+json (estándar TAL-78) trae el mensaje en detail.
@@ -131,7 +136,11 @@ export async function request<T>(
         message?: string;
         errors?: ApiFieldError[];
       };
-      message = `${apiName}: ${body.detail ?? body.error ?? body.message ?? `error HTTP ${response.status}`}`;
+      message =
+        body.detail ??
+        body.error ??
+        body.message ??
+        `No se pudo completar la solicitud (error ${response.status}).`;
       fieldErrors = Array.isArray(body.errors)
         ? body.errors.filter(
             (item) =>
@@ -141,15 +150,22 @@ export async function request<T>(
           )
         : [];
     } catch {
-      // Keep the HTTP status message when an endpoint does not return JSON.
+      // Conserva el estado HTTP cuando el endpoint no devuelve JSON.
     }
-    throw new ApiError(message, response.status, fieldErrors);
+    const apiError = new ApiError(message, response.status, fieldErrors);
+    Object.defineProperty(apiError, "serviceName", { value: apiName });
+    throw apiError;
   }
 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
+/**
+ * Identifica el servicio por su ruta o URL base para diagnóstico interno.
+ * Recibe ambos valores y devuelve una etiqueta que nunca se incluye en los
+ * mensajes mostrados a la persona usuaria.
+ */
 function getApiName(baseUrl: string, path: string): string {
   if (path === "/auth" || path.startsWith("/auth/")) return "Auth API";
   if (path === "/users" || path.startsWith("/users/")) return "User API";
@@ -179,6 +195,11 @@ function getApiName(baseUrl: string, path: string): string {
   return "API";
 }
 
+/**
+ * Ejecuta fetch y convierte un fallo de red en un ApiError comprensible.
+ * Recibe la URL, las opciones y la etiqueta interna del servicio; devuelve la
+ * respuesta y conserva la etiqueta solo como metadato diagnóstico.
+ */
 async function fetchWithServiceError(
   url: string,
   init: RequestInit,
@@ -188,10 +209,13 @@ async function fetchWithServiceError(
     return await fetch(url, init);
   } catch (error) {
     if (error instanceof TypeError) {
-      throw new ApiError(
-        `${apiName}: no se pudo conectar. Verifica que el servicio esté disponible.`,
+      const connectionError = new ApiError(
+        "No se pudo conectar. Verifica tu conexión e inténtalo nuevamente.",
         0,
       );
+      Object.defineProperty(connectionError, "cause", { value: error });
+      Object.defineProperty(connectionError, "serviceName", { value: apiName });
+      throw connectionError;
     }
     throw error;
   }
@@ -272,8 +296,11 @@ async function refreshAuthSession(session: AuthSession): Promise<AuthSession | n
   }
 }
 
-// createSession valida la respuesta de login, register o refresh y deja la
-// sesión en memoria.
+/**
+ * Valida la respuesta de login, registro o refresh y deja la sesión en memoria.
+ * Recibe los tokens entregados por el servidor y devuelve la sesión creada;
+ * lanza un error comprensible si la respuesta no contiene datos válidos.
+ */
 async function createSession(tokens: TokenResponse): Promise<AuthSession> {
   if (
     !Number.isInteger(tokens.userId) ||
@@ -282,7 +309,7 @@ async function createSession(tokens: TokenResponse): Promise<AuthSession> {
     !tokens.email ||
     !tokens.accessToken
   ) {
-    throw new Error("La API de autenticación devolvió una sesión inválida.");
+    throw new Error("La respuesta de inicio de sesión no es válida.");
   }
 
   const session: AuthSession = {

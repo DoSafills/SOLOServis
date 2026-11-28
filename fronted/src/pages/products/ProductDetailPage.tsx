@@ -266,7 +266,7 @@ export default function ProductDetailPage({
           setProductState({ requestKey: currentRequestKey, value: null });
           setProductError({
             requestKey: currentRequestKey,
-            message: error instanceof Error ? error.message : "Product API no disponible.",
+            message: error instanceof Error ? error.message : "No se pudo cargar el producto.",
           });
         }
       })
@@ -287,8 +287,7 @@ export default function ProductDetailPage({
         if (!cancelled) {
           setReviewsError({
             requestKey: currentRequestKey,
-            message:
-              error instanceof Error ? error.message : "Product API no disponible para reseñas.",
+            message: error instanceof Error ? error.message : "No se pudieron cargar las reseñas.",
           });
         }
       });
@@ -333,11 +332,11 @@ export default function ProductDetailPage({
               onClick={() => setLoadAttempt((attempt) => attempt + 1)}
               className="mt-4 rounded-xl border border-prime px-4 py-2 text-sm font-semibold text-prime"
             >
-              Reintentar Product API
+              Reintentar carga del producto
             </button>
           </>
         ) : (
-          <p className="text-muted">Product API no encontró este producto.</p>
+          <p className="text-muted">No se encontró este producto.</p>
         )}
       </div>
     );

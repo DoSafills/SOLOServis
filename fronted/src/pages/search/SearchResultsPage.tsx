@@ -1266,7 +1266,7 @@ export default function SearchResultsPage({
               </button>
             </div>
             <p className="text-sm text-muted" role="alert">
-              {error.replace(/^Search API:\s*/, "")}
+              {error}
             </p>
             <div className="mt-6 flex justify-end gap-2">
               <button

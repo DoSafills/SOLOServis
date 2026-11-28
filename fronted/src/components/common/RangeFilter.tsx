@@ -30,8 +30,12 @@ export default function RangeFilter({
   maximumFractionDigits = 0,
   onChange,
 }: RangeFilterProps) {
-  const safeMin = Number.isFinite(min) ? min : 0;
-  const safeMax = Number.isFinite(max) ? Math.max(min, max) : safeMin;
+  /** Redondea un valor a la precisión admitida por el control del filtro. */
+  const normalizeValue = (value: number) => Number(value.toFixed(step === 1 ? 0 : 2));
+  const minValue = Number.isFinite(min) ? min : 0;
+  const maxValue = Number.isFinite(max) ? max : minValue;
+  const safeMin = normalizeValue(minValue);
+  const safeMax = Math.max(safeMin, normalizeValue(maxValue));
   const [minHandle, setMinHandle] = useState<0 | 1>(0);
   const [activeHandle, setActiveHandle] = useState<0 | 1 | null>(null);
 
@@ -39,7 +43,9 @@ export default function RangeFilter({
   const parseValue = (value: string, fallback: number) => {
     if (value.trim() === "") return fallback;
     const parsed = Number(value);
-    return Number.isFinite(parsed) ? Math.min(safeMax, Math.max(safeMin, parsed)) : fallback;
+    return Number.isFinite(parsed)
+      ? Math.min(safeMax, Math.max(safeMin, normalizeValue(parsed)))
+      : fallback;
   };
   const parsedMin = parseValue(valueMin, safeMin);
   const parsedMax = parseValue(valueMax, safeMax);
@@ -62,9 +68,10 @@ export default function RangeFilter({
   const changeHandle = (handle: 0 | 1, rawValue: number) => {
     const otherHandle = handle === 0 ? 1 : 0;
     const otherValue = handleValues[otherHandle];
-    const nextMin = Math.min(rawValue, otherValue);
-    const nextMax = Math.max(rawValue, otherValue);
-    setMinHandle(rawValue <= otherValue ? handle : otherHandle);
+    const value = Math.min(safeMax, Math.max(safeMin, normalizeValue(rawValue)));
+    const nextMin = Math.min(value, otherValue);
+    const nextMax = Math.max(value, otherValue);
+    setMinHandle(value <= otherValue ? handle : otherHandle);
     setActiveHandle(handle);
     onChange(String(nextMin), String(nextMax));
   };

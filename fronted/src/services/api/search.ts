@@ -55,14 +55,24 @@ export interface SearchBrand {
   logoUrl: string | null;
 }
 
+/**
+ * Normaliza un importe para respetar el máximo de dos decimales del backend.
+ * Recibe el valor como texto y devuelve su representación numérica acortada,
+ * conservando el original cuando no es un número finito.
+ */
+function normalizePriceParam(value: string): string {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? String(Number(parsed.toFixed(2))) : value;
+}
+
 function buildSearchQuery(params: SearchProductsParams): URLSearchParams {
   const query = new URLSearchParams();
   if (params.query?.trim()) query.set("q", params.query.trim());
   if (params.category !== undefined) query.set("category", String(params.category));
   if (params.brandIds?.length) query.set("brand", params.brandIds.join(","));
   if (params.storeIds?.length) query.set("store", params.storeIds.join(","));
-  if (params.minPrice) query.set("minPrice", params.minPrice);
-  if (params.maxPrice) query.set("maxPrice", params.maxPrice);
+  if (params.minPrice) query.set("minPrice", normalizePriceParam(params.minPrice));
+  if (params.maxPrice) query.set("maxPrice", normalizePriceParam(params.maxPrice));
   if (params.available !== undefined) query.set("available", String(params.available));
   if (params.sort) query.set("sort", params.sort);
   if (params.limit !== undefined) query.set("limit", String(params.limit));

@@ -200,7 +200,7 @@ function StoreList({ navigate }: { navigate: (page: Page) => void }) {
             onClick={() => setReload((attempt) => attempt + 1)}
             className="mt-4 rounded-lg border border-prime/40 bg-prime-muted px-4 py-2 text-sm font-semibold text-prime transition hover:border-prime hover:bg-prime/20"
           >
-            Reintentar carga de Store API
+            Reintentar carga de tiendas
           </button>
         </div>
       ) : filteredStores.length === 0 ? (
@@ -208,7 +208,7 @@ function StoreList({ navigate }: { navigate: (page: Page) => void }) {
           title={stores.length === 0 ? "No hay tiendas disponibles" : "No encontramos tiendas"}
           description={
             stores.length === 0
-              ? "La Store API no devolvió tiendas para mostrar."
+              ? "No hay tiendas disponibles para mostrar."
               : `No hay tiendas que coincidan con "${query}".`
           }
           action={query ? { label: "Limpiar búsqueda", onClick: () => setQuery("") } : undefined}
@@ -459,7 +459,7 @@ function StoreDetail({
             onClick={() => setReload((attempt) => attempt + 1)}
             className="mt-4 rounded-lg border border-prime/40 bg-prime-muted px-4 py-2 text-sm font-semibold text-prime transition hover:border-prime hover:bg-prime/20"
           >
-            Reintentar carga de Store API
+            Reintentar carga de tiendas
           </button>
         </div>
       </div>
