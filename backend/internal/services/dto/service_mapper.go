@@ -54,8 +54,9 @@ func FromService(
 		result.OfferID = offer.ID
 		result.Provider = offer.ProviderName
 
+		// URL pública del plan en el proveedor, para el enlace del detalle.
 		if offer.ServiceUrl != "" {
-			result.URL = offer.ServiceUrl
+			result.ServiceURL = offer.ServiceUrl
 		}
 
 		if offer.BillingPeriod.Valid {

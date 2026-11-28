@@ -129,7 +129,7 @@ export interface Service {
   benefits: string[];
   coverage: string;
   image: string;
-  url?: string;
+  serviceUrl?: string;
   priceHistory: PricePoint[];
 }
 

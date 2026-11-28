@@ -163,7 +163,7 @@ export default function ServiceDetailPage({
 
   const primarySpecifications = getPrimarySpecifications(service.specs);
   const specificationGroups = groupServiceSpecifications(service.specs);
-  const serviceUrl = getSafeServiceUrl(service.url);
+  const serviceUrl = getSafeServiceUrl(service.serviceUrl);
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8">
