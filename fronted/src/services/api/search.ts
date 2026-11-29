@@ -55,14 +55,24 @@ export interface SearchBrand {
   logoUrl: string | null;
 }
 
+/**
+ * Normaliza un importe para respetar el máximo de dos decimales del backend.
+ * Recibe el valor como texto y devuelve su representación numérica acortada,
+ * conservando el original cuando no es un número finito.
+ */
+function normalizePriceParam(value: string): string {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? String(Number(parsed.toFixed(2))) : value;
+}
+
 function buildSearchQuery(params: SearchProductsParams): URLSearchParams {
   const query = new URLSearchParams();
   if (params.query?.trim()) query.set("q", params.query.trim());
   if (params.category !== undefined) query.set("category", String(params.category));
   if (params.brandIds?.length) query.set("brand", params.brandIds.join(","));
   if (params.storeIds?.length) query.set("store", params.storeIds.join(","));
-  if (params.minPrice) query.set("minPrice", params.minPrice);
-  if (params.maxPrice) query.set("maxPrice", params.maxPrice);
+  if (params.minPrice) query.set("minPrice", normalizePriceParam(params.minPrice));
+  if (params.maxPrice) query.set("maxPrice", normalizePriceParam(params.maxPrice));
   if (params.available !== undefined) query.set("available", String(params.available));
   if (params.sort) query.set("sort", params.sort);
   if (params.limit !== undefined) query.set("limit", String(params.limit));
@@ -155,9 +165,14 @@ const compareSearchResults = (params: SearchProductsParams) => {
   };
 };
 
+/**
+ * Obtiene los productos necesarios para una página dentro de una categoría.
+ * Recibe los filtros, la referencia de categoría y cuántos elementos reunir;
+ * devuelve esos productos junto con el total de esa categoría.
+ */
 async function searchCategoryTopResults(
   params: SearchProductsParams,
-  categoryId: number,
+  category: string | number,
   itemCount: number,
 ): Promise<{ items: SearchProductResult[]; total: number }> {
   const items: SearchProductResult[] = [];
@@ -165,7 +180,7 @@ async function searchCategoryTopResults(
 
   for (let offset = 0; offset < itemCount; offset += SEARCH_PAGE_LIMIT) {
     const limit = Math.min(SEARCH_PAGE_LIMIT, itemCount - offset);
-    const result = await searchProducts({ ...params, category: categoryId, limit, offset });
+    const result = await searchProducts({ ...params, category, limit, offset });
     total = result.total;
     items.push(...result.items);
     if (items.length >= total || result.items.length < limit) break;
@@ -174,15 +189,20 @@ async function searchCategoryTopResults(
   return { items, total };
 }
 
+/**
+ * Combina búsquedas de varias categorías en una sola página ordenada.
+ * Recibe los filtros y referencias de categoría; devuelve productos únicos,
+ * eliminando coincidencias solapadas antes de aplicar la paginación.
+ */
 export async function searchProductsAcrossCategories(
   params: SearchProductsParams,
-  categoryIds: number[],
+  categories: Array<string | number>,
 ): Promise<{ items: SearchProductResult[]; total: number }> {
   const limit = params.limit ?? 20;
   const offset = params.offset ?? 0;
   const categoryResults = await Promise.all(
-    [...new Set(categoryIds)].map((categoryId) =>
-      searchCategoryTopResults(params, categoryId, offset + limit),
+    [...new Set(categories)].map((category) =>
+      searchCategoryTopResults(params, category, offset + limit),
     ),
   );
   const total = categoryResults.reduce((sum, result) => sum + result.total, 0);
@@ -195,17 +215,21 @@ export async function searchProductsAcrossCategories(
   return { items, total };
 }
 
+/**
+ * Combina las facetas de varias categorías para mantener opciones estables.
+ * Recibe los filtros y referencias de categoría; devuelve marcas, tiendas,
+ * precios y atributos acumulados por clave y valor.
+ */
 export async function getSearchFacetsAcrossCategories(
   params: SearchProductsParams,
-  categoryIds: number[],
+  categories: Array<string | number>,
 ): Promise<SearchFacets> {
   const facets = await Promise.all(
-    [...new Set(categoryIds)].map((categoryId) =>
-      getSearchFacets({ ...params, category: categoryId }),
-    ),
+    [...new Set(categories)].map((category) => getSearchFacets({ ...params, category })),
   );
   const brands = new Map<number, SearchFacets["brands"][number]>();
   const stores = new Map<number, SearchFacets["stores"][number]>();
+  const attributes = new Map<string, SearchFacets["attributes"][number]>();
   const prices = facets.flatMap((facet) =>
     [facet.price.min, facet.price.max]
       .filter((price): price is string => price !== null)
@@ -222,6 +246,28 @@ export async function getSearchFacetsAcrossCategories(
       const existing = stores.get(store.id);
       stores.set(store.id, { ...store, count: store.count + (existing?.count ?? 0) });
     }
+    for (const attribute of facet.attributes) {
+      const existing = attributes.get(attribute.key);
+      if (!existing) {
+        attributes.set(attribute.key, { ...attribute, values: [...(attribute.values ?? [])] });
+        continue;
+      }
+      const values = new Map(
+        (existing.values ?? []).map((item) => [JSON.stringify(item.value), item]),
+      );
+      for (const item of attribute.values ?? []) {
+        const valueKey = JSON.stringify(item.value);
+        const previous = values.get(valueKey);
+        values.set(valueKey, { ...item, count: item.count + (previous?.count ?? 0) });
+      }
+      existing.values = [...values.values()];
+      if (attribute.min !== undefined) {
+        existing.min = Math.min(existing.min ?? attribute.min, attribute.min);
+      }
+      if (attribute.max !== undefined) {
+        existing.max = Math.max(existing.max ?? attribute.max, attribute.max);
+      }
+    }
   }
 
   return {
@@ -236,7 +282,7 @@ export async function getSearchFacetsAcrossCategories(
     stores: [...stores.values()].sort((first, second) =>
       first.name.localeCompare(second.name, "es"),
     ),
-    attributes: [],
+    attributes: [...attributes.values()],
   };
 }
 

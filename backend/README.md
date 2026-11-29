@@ -249,7 +249,7 @@ Contiene las funcionalidades relacionadas con el catálogo, precios y operacione
 |---|---|---|
 | Product API | Productos, detalles, características y categorías. | `/products` |
 | Store API | Tiendas y sus ofertas. | `/stores` |
-| Service API | Servicios y proveedores. | `/services` |
+| Service API | Servicios, proveedores y URL externa. | `/services` |
 | Pricing API | Precios, ofertas e historial de precios. | `/offers` |
 | Search API | Búsqueda, filtros y facetas. | `/search` |
 | Comparison API | Comparación de productos y servicios. | `/comparisons` |
@@ -641,11 +641,11 @@ database/Readme.md
 
 - `042_merge_duplicate_products.sql` (TAL-191): fusiona productos activos duplicados que comparten marca, categoría y nombre normalizado. Conserva el producto con más ofertas, mueve las ofertas (con su historial de precios) e imágenes, y copia atributos y especificaciones que falten al superviviente. Es idempotente, termina sin hacer nada si no quedan duplicados y aborta si un duplicado tiene datos de usuario (interés, reseña, carrito o comparación) para fusionarlo a mano. Está al final de `migration_order.txt`.
 
-- `050_product_identity_across_stores.sql` (TAL-255): agrega `product_offer.store_sku` (el SKU que la tienda publica en esa oferta) y los dos índices que sostienen el matcher entre tiendas: `(store_id, lower(store_sku))` y `(brand_id, category_ref, nombre normalizado)`.
+- `051_product_identity_across_stores.sql` (TAL-255): agrega `product_offer.store_sku` (el SKU que la tienda publica en esa oferta) y los dos índices que sostienen el matcher entre tiendas: `(store_id, lower(store_sku))` y `(brand_id, category_ref, nombre normalizado)`.
 
-- `051_merge_duplicate_products_across_stores.sql` (TAL-255): la misma fusión de la 042 aplicada a lo que ya estaba duplicado entre tiendas. A diferencia de ella **no aborta**: si un duplicado tiene datos de usuario o una oferta que choca con otra del superviviente en la misma tienda, lo omite con un `NOTICE` y lo deja para fusionar a mano, así un dato de usuario nunca detiene un despliegue. Es idempotente.
+- `052_merge_duplicate_products_across_stores.sql` (TAL-255): la misma fusión de la 042 aplicada a lo que ya estaba duplicado entre tiendas. A diferencia de ella **no aborta**: si un duplicado tiene datos de usuario o una oferta que choca con otra del superviviente en la misma tienda, lo omite con un `NOTICE` y lo deja para fusionar a mano, así un dato de usuario nunca detiene un despliegue. Es idempotente.
 
-- `052_product_match_candidate.sql` (TAL-255): tabla `product_match_candidate` con las parejas de productos que se parecen pero no lo suficiente para unirlos solos. Los ids de producto quedan en `NULL` cuando el producto se borra (`ON DELETE SET NULL`, no en cascada): al aceptar la pareja se borra el producto fusionado y el caso resuelto tiene que seguir ahí como auditoría.
+- `053_product_match_candidate.sql` (TAL-255): tabla `product_match_candidate` con las parejas de productos que se parecen pero no lo suficiente para unirlos solos. Los ids de producto quedan en `NULL` cuando el producto se borra (`ON DELETE SET NULL`, no en cascada): al aceptar la pareja se borra el producto fusionado y el caso resuelto tiene que seguir ahí como auditoría.
 
 ---
 
@@ -927,6 +927,16 @@ para verificar el estado del servicio y su conexión con PostgreSQL.
 No todas las rutas tienen exposición pública. Algunas operaciones están reservadas para comunicación interna o requieren autenticación.
 
 El contrato detallado de Categorías, Productos, Store, Pricing, Search y Comparison se encuentra en la sección 25.
+
+### 15.1 Service API: URL externa del servicio
+
+`GET /services` y `GET /services/{publicID}` incluyen el campo `serviceUrl` en cada servicio. La URL corresponde a la primera oferta disponible, ordenada por precio e identificador, y se obtiene con este orden de respaldo:
+
+1. `service_offer.service_url`.
+2. `provider.website_url` si la URL de la oferta está vacía.
+3. Cadena vacía si ninguna de las dos está informada.
+
+La consulta se define en `database/queries/services.sql`; el DTO público expone el valor como `serviceUrl` para que el frontend decida si muestra el enlace externo.
 
 ---
 

@@ -1,4 +1,4 @@
--- 051: fusiona los productos duplicados que ya existen entre tiendas (TAL-255).
+-- 052: fusiona los productos duplicados que ya existen entre tiendas (TAL-255).
 --
 -- Aplica a lo que quedo duplicado el mismo criterio con el que la ingesta
 -- decide ahora (marca + categoria + nombre normalizado, sin mirar la tienda).
@@ -24,7 +24,7 @@
 
 BEGIN;
 
-CREATE OR REPLACE FUNCTION pg_temp.tal051_norm(label TEXT)
+CREATE OR REPLACE FUNCTION pg_temp.tal052_norm(label TEXT)
 RETURNS TEXT
 LANGUAGE sql
 IMMUTABLE
@@ -43,12 +43,12 @@ DECLARE
     motivo TEXT;
 BEGIN
     FOR grupo IN
-        SELECT p.brand_id, p.category_ref, pg_temp.tal051_norm(p.name) AS nombre
+        SELECT p.brand_id, p.category_ref, pg_temp.tal052_norm(p.name) AS nombre
         FROM product p
         WHERE p.active
           AND p.brand_id IS NOT NULL
           AND p.category_ref IS NOT NULL
-        GROUP BY p.brand_id, p.category_ref, pg_temp.tal051_norm(p.name)
+        GROUP BY p.brand_id, p.category_ref, pg_temp.tal052_norm(p.name)
         HAVING count(*) > 1
     LOOP
         SELECT p.id
@@ -57,7 +57,7 @@ BEGIN
         WHERE p.active
           AND p.brand_id = grupo.brand_id
           AND p.category_ref = grupo.category_ref
-          AND pg_temp.tal051_norm(p.name) = grupo.nombre
+          AND pg_temp.tal052_norm(p.name) = grupo.nombre
         ORDER BY (SELECT count(*) FROM product_offer o WHERE o.product_id = p.id) DESC,
                  (SELECT count(*) FROM product_image i WHERE i.product_id = p.id AND i.active) DESC,
                  p.id
@@ -69,7 +69,7 @@ BEGIN
         WHERE p.active
           AND p.brand_id = grupo.brand_id
           AND p.category_ref = grupo.category_ref
-          AND pg_temp.tal051_norm(p.name) = grupo.nombre
+          AND pg_temp.tal052_norm(p.name) = grupo.nombre
           AND p.id <> keeper_id;
 
         FOREACH dup_id IN ARRAY dup_ids
@@ -102,7 +102,7 @@ BEGIN
 
             IF motivo IS NOT NULL THEN
                 omitidos := omitidos + 1;
-                RAISE NOTICE '051: producto % NO se fusiona en %: %', dup_id, keeper_id, motivo;
+                RAISE NOTICE '052: producto % NO se fusiona en %: %', dup_id, keeper_id, motivo;
                 CONTINUE;
             END IF;
 
@@ -133,11 +133,11 @@ BEGIN
             DELETE FROM product WHERE id = dup_id;
 
             fusionados := fusionados + 1;
-            RAISE NOTICE '051: producto % fusionado en %', dup_id, keeper_id;
+            RAISE NOTICE '052: producto % fusionado en %', dup_id, keeper_id;
         END LOOP;
     END LOOP;
 
-    RAISE NOTICE '051: % productos fusionados, % omitidos para revisar a mano', fusionados, omitidos;
+    RAISE NOTICE '052: % productos fusionados, % omitidos para revisar a mano', fusionados, omitidos;
 END $$;
 
 COMMIT;

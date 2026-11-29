@@ -182,25 +182,6 @@ input {
   font: inherit;
 }
 
-/* Range input */
-input[type="range"] {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--color-surface-3);
-  outline: none;
-}
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--color-prime);
-  cursor: pointer;
-}
-
 html[data-theme="light"]
   :is(
     [class*="bg-slate-950"],

@@ -1,4 +1,4 @@
--- 050: identidad del producto entre tiendas (TAL-255).
+-- 051: identidad del producto entre tiendas (TAL-255).
 --
 -- Un mismo articulo publicado en varias tiendas debe quedar en un solo
 -- producto con una oferta por publicacion. El matcher solo cruzaba tiendas por

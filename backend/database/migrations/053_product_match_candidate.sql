@@ -1,4 +1,4 @@
--- 052: parejas de productos que se parecen pero no lo suficiente para unirlos
+-- 053: parejas de productos que se parecen pero no lo suficiente para unirlos
 -- solos (TAL-255).
 --
 -- La ingesta une automáticamente cuando marca + categoría + nombre normalizado

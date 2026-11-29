@@ -268,7 +268,7 @@ type ProductOffer struct {
 	Stock        pgtype.Int4    `json:"stock"`
 	Condition    string         `json:"condition"`
 	ProductUrl   pgtype.Text    `json:"product_url"`
-	// StoreSku: SKU que la tienda publica en esta oferta (migracion 050,
+	// StoreSku: SKU que la tienda publica en esta oferta (migracion 051,
 	// TAL-255). product.sku es UNIQUE y no puede guardar el de dos tiendas.
 	StoreSku    pgtype.Text        `json:"store_sku"`
 	LastUpdated pgtype.Timestamptz `json:"last_updated"`
