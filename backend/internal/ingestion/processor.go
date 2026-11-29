@@ -203,6 +203,12 @@ func (p *Processor) processItem(ctx context.Context, runID, storeID int32, store
 		return fail(errs...)
 	}
 	offer.StoreID = storeID
+	// El SKU viaja con la oferta (TAL-255): es lo que identifica la publicacion
+	// de esta tienda y product.sku, que es UNIQUE, solo puede guardar uno.
+	if product.SKU != "" {
+		sku := product.SKU
+		offer.StoreSKU = &sku
+	}
 
 	productURL := ""
 	if offer.ProductURL != nil {

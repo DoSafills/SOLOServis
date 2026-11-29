@@ -279,13 +279,16 @@ func (f *fakeRuns) BeginTx(context.Context) (pgx.Tx, error) {
 }
 
 // FindProductTx simula la búsqueda de identidad dentro de la transacción:
-// sku, marca+modelo, tienda+URL y, por último, marca+nombre+categoría+tienda
-// (TAL-191).
+// producto.sku, SKU de la tienda en la oferta, marca+modelo, tienda+URL y, por
+// último, marca+nombre+categoría sin mirar la tienda (TAL-191, TAL-255).
 func (f *fakeRuns) FindProductTx(_ context.Context, _ pgx.Tx, sku, brand, model, name, categorySlug string, storeID int32, productURL string) (ExistingProduct, bool, error) {
 	if f.findErr != nil {
 		return ExistingProduct{}, false, f.findErr
 	}
 	if p, ok := f.existing[sku]; ok && sku != "" {
+		return p, true, nil
+	}
+	if p, ok := f.existing[fmt.Sprintf("storesku|%d|%s", storeID, strings.ToLower(sku))]; ok && sku != "" {
 		return p, true, nil
 	}
 	if p, ok := f.existing[brand+"|"+model]; ok && brand != "" && model != "" {
@@ -295,7 +298,7 @@ func (f *fakeRuns) FindProductTx(_ context.Context, _ pgx.Tx, sku, brand, model,
 	if p, ok := f.existing[fmt.Sprintf("%d|%s", storeID, path)]; ok && productURL != "" {
 		return p, true, nil
 	}
-	nameKey := fmt.Sprintf("%s|%s|%s|%d", strings.ToLower(brand), strings.ToLower(name), categorySlug, storeID)
+	nameKey := fmt.Sprintf("%s|%s|%s", strings.ToLower(brand), strings.ToLower(name), categorySlug)
 	p, ok := f.existing[nameKey]
 	return p, ok && brand != "" && name != "" && categorySlug != "", nil
 }
@@ -1065,6 +1068,52 @@ func TestAddItems_SinSkuNiModeloSeReconocePorTiendaYURL(t *testing.T) {
 	}
 	if *e.offers.written[1].ProductURL != "https://tienda.test/p/refri-2" {
 		t.Fatalf("un producto nuevo conserva la URL que envió el scraper: %+v", e.offers.written[1])
+	}
+}
+
+// TAL-255: el SKU que publica la tienda se guarda en su oferta. Antes solo cabía
+// en product.sku, que es UNIQUE, así que al unir el mismo producto publicado en
+// dos tiendas el segundo SKU se perdía.
+func TestAddItems_SKUDeLaTiendaQuedaEnLaOferta(t *testing.T) {
+	e := newEnv()
+	e.runs.existing["storesku|2|ripley-7"] = ExistingProduct{ID: 21, PublicID: "existente-storesku", Active: true,
+		OfferURL: "https://tienda.test/p/7?pos=2"}
+
+	result := batch(t, e, `{"product":{"sku":"RIPLEY-7","name":"Refrigerador Altus 242L","brand":"Altus",
+		"categorySlug":"refrigeradores","attributes":{"capacidad_litros":242}},
+		"offer":{"price":299990,"productUrl":"https://tienda.test/p/7?pos=8"}},
+		{"product":{"sku":"RIPLEY-8","name":"Refrigerador Altus 320L","brand":"Altus",
+		"categorySlug":"refrigeradores","attributes":{"capacidad_litros":320}},
+		"offer":{"price":399990,"productUrl":"https://tienda.test/p/8"}}`)
+
+	if result.Results[0].Status != ItemUpdated || result.Results[0].ProductID != "existente-storesku" {
+		t.Fatalf("el SKU de la tienda debe reconocer su propia oferta: %+v", result)
+	}
+	if got := e.offers.written[0].StoreSKU; got == nil || *got != "RIPLEY-7" {
+		t.Fatalf("la oferta debe llevar el SKU de la tienda, tiene %v", got)
+	}
+	if *e.offers.written[0].ProductURL != "https://tienda.test/p/7?pos=2" {
+		t.Fatalf("debe actualizar la oferta guardada, no crear otra: %+v", e.offers.written[0])
+	}
+	if got := e.offers.written[1].StoreSKU; got == nil || *got != "RIPLEY-8" {
+		t.Fatalf("cada publicación conserva su SKU: %v", got)
+	}
+}
+
+// TAL-255: sin marca no se une nada entre tiendas. El nombre por sí solo no es
+// confianza suficiente para fusionar dos publicaciones.
+func TestAddItems_SinMarcaNoSeUnePorNombre(t *testing.T) {
+	e := newEnv()
+	e.runs.existing["|congelador horizontal 200l|refrigeradores"] = ExistingProduct{ID: 33, PublicID: "no-deberia-usarse", Active: true}
+
+	result := batch(t, e, `{"product":{"name":"Congelador horizontal 200L","categorySlug":"refrigeradores",
+		"attributes":{"capacidad_litros":200}},"offer":{"price":199990,"productUrl":"https://tienda.test/p/20"}}`)
+
+	if result.Results[0].Status != ItemCreated {
+		t.Fatalf("sin marca debe crear un producto propio: %+v", result)
+	}
+	if len(e.catalog.created) != 1 {
+		t.Fatalf("productos creados = %d, quiero 1", len(e.catalog.created))
 	}
 }
 

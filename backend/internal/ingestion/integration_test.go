@@ -1072,3 +1072,175 @@ func TestIngestionIntegration_Servicios(t *testing.T) {
 		t.Fatalf("servicio en corrida de producto = %d %s", rejected.Code, rejected.Body.String())
 	}
 }
+
+// TestIngestionIntegration_ProductoCompartidoEntreTiendas cubre TAL-255 contra
+// PostgreSQL real: el mismo artículo publicado por dos tiendas queda en UN
+// producto con una oferta por tienda, cada oferta conserva el SKU de su tienda,
+// reingerir no duplica y lo que no coincide (otra capacidad, sin marca) sigue
+// separado. Se omite sin TEST_DATABASE_URL.
+func TestIngestionIntegration_ProductoCompartidoEntreTiendas(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL no definida: se omite el test de integración")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	tag := "tal255-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	sourceA, sourceB := "Scraper A "+tag, "Scraper B "+tag
+	brand := "Altus " + tag
+	var storeA, storeB int32
+
+	// Se registra antes de crear datos: la limpieza corre aunque el test falle.
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM data_source WHERE name = ANY($1)`, []string{sourceA, sourceB})
+		_, _ = pool.Exec(ctx, `DELETE FROM product WHERE name LIKE $1`, "%"+tag+"%")
+		_, _ = pool.Exec(ctx, `DELETE FROM store WHERE id = ANY($1)`, []int32{storeA, storeB})
+		_, _ = pool.Exec(ctx, `DELETE FROM brand b WHERE b.name = $1
+			AND NOT EXISTS (SELECT 1 FROM product p WHERE p.brand_id = b.id)`, brand)
+	})
+
+	must := func(err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	must(pool.QueryRow(ctx, `INSERT INTO store (name) VALUES ($1) RETURNING id`, "Ripley "+tag).Scan(&storeA), "tienda A")
+	must(pool.QueryRow(ctx, `INSERT INTO store (name) VALUES ($1) RETURNING id`, "Falabella "+tag).Scan(&storeB), "tienda B")
+
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	runs := NewRepository(pool)
+	h := NewHandler(runs, NewProcessor(runs, products.NewRepository(pool), pricing.NewRepository(pool), &fakeNotifier{}, logger), nil, logger)
+	router := chi.NewRouter()
+	router.Use(httpx.RequestID)
+	router.Post("/ingestion/runs", h.OpenRun)
+	router.Post("/ingestion/runs/{id}/items", h.AddItems)
+
+	do := func(method, path string, body any) *httptest.ResponseRecorder {
+		encoded, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, strings.NewReader(string(encoded)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	open := func(source string, store int32) int32 {
+		t.Helper()
+		rec := do(http.MethodPost, "/ingestion/runs", map[string]any{
+			"source": map[string]any{"name": source, "baseUrl": "https://tienda.example.test"}, "storeId": store})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("abrir corrida = %d %s", rec.Code, rec.Body.String())
+		}
+		var run Run
+		_ = json.Unmarshal(rec.Body.Bytes(), &run)
+		return run.ID
+	}
+	// item arma un ítem del contrato. brandName vacío deja el producto sin marca,
+	// que es el caso que NO debe unirse entre tiendas.
+	item := func(sku, name, brandName, productURL string) map[string]any {
+		product := map[string]any{
+			"sku": sku, "name": name, "categorySlug": "refrigeradores",
+			"attributes": map[string]any{"capacidad_litros": 242},
+		}
+		if brandName != "" {
+			product["brand"] = brandName
+		}
+		return map[string]any{
+			"externalId": sku,
+			"product":    product,
+			"offer":      map[string]any{"price": 299990, "productUrl": productURL},
+		}
+	}
+	send := func(runID int32, list ...map[string]any) BatchResult {
+		t.Helper()
+		rec := do(http.MethodPost, fmt.Sprintf("/ingestion/runs/%d/items", runID), map[string]any{"items": list})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("lote = %d %s", rec.Code, rec.Body.String())
+		}
+		var result BatchResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &result)
+		return result
+	}
+
+	// El mismo artículo en las dos tiendas: igual salvo mayúsculas y espacios,
+	// distinto SKU y distinta URL. Es el caso del reporte de TAL-255.
+	nombreRipley := "REFRIGERADOR 242L NO FROST TOP FREEZER INVERTER ALTUS 1250IN " + tag
+	nombreFalabella := "Refrigerador  242L No Frost Top Freezer Inverter Altus 1250IN " + tag
+
+	first := send(open(sourceA, storeA), item("RIPLEY-1", nombreRipley, brand, "https://ripley.example.test/p/1"))
+	if len(first.Results) != 1 || first.Results[0].Status != ItemCreated {
+		t.Fatalf("primera tienda debe crear el producto: %+v", first)
+	}
+	publicID := first.Results[0].ProductID
+
+	second := send(open(sourceB, storeB), item("FALABELLA-1", nombreFalabella, brand, "https://falabella.example.test/p/9"))
+	if len(second.Results) != 1 || second.Results[0].Status != ItemUpdated || second.Results[0].ProductID != publicID {
+		t.Fatalf("la segunda tienda debe reutilizar el producto %s, no crear otro: %+v", publicID, second)
+	}
+
+	countProducts := func() int {
+		t.Helper()
+		var n int
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM product WHERE name LIKE $1`, "%"+tag+"%").Scan(&n), "contar productos")
+		return n
+	}
+	countOffers := func() int {
+		t.Helper()
+		var n int
+		must(pool.QueryRow(ctx, `
+			SELECT count(*) FROM product_offer o JOIN product p ON p.id = o.product_id
+			WHERE p.name LIKE $1`, "%"+tag+"%").Scan(&n), "contar ofertas")
+		return n
+	}
+	if got := countProducts(); got != 1 {
+		t.Fatalf("productos = %d, quiero 1 (un solo artículo entre las dos tiendas)", got)
+	}
+	if got := countOffers(); got != 2 {
+		t.Fatalf("ofertas = %d, quiero 2 (una por tienda)", got)
+	}
+	// El SKU de cada tienda queda en su propia oferta: product.sku es UNIQUE y no
+	// puede guardar los dos.
+	var skuA, skuB *string
+	must(pool.QueryRow(ctx, `
+		SELECT max(o.store_sku) FILTER (WHERE o.store_id = $1), max(o.store_sku) FILTER (WHERE o.store_id = $2)
+		FROM product_offer o JOIN product p ON p.id = o.product_id
+		WHERE p.name LIKE $3`, storeA, storeB, "%"+tag+"%").Scan(&skuA, &skuB), "leer store_sku")
+	if skuA == nil || *skuA != "RIPLEY-1" || skuB == nil || *skuB != "FALABELLA-1" {
+		t.Fatalf("store_sku por tienda = %v / %v, quiero RIPLEY-1 / FALABELLA-1", skuA, skuB)
+	}
+
+	// Reingerir las dos tiendas no duplica ni el producto ni las ofertas.
+	send(open(sourceA, storeA), item("RIPLEY-1", nombreRipley, brand, "https://ripley.example.test/p/1"))
+	send(open(sourceB, storeB), item("FALABELLA-1", nombreFalabella, brand, "https://falabella.example.test/p/9"))
+	if got := countProducts(); got != 1 {
+		t.Fatalf("productos tras reingerir = %d, quiero 1", got)
+	}
+	if got := countOffers(); got != 2 {
+		t.Fatalf("ofertas tras reingerir = %d, quiero 2", got)
+	}
+
+	// La misma marca con otra capacidad es otro producto: no se fusiona por
+	// compartir marca y categoría.
+	variante := send(open(sourceB, storeB), item("FALABELLA-2",
+		"Refrigerador 320L No Frost Top Freezer Inverter Altus 1600IN "+tag, brand,
+		"https://falabella.example.test/p/10"))
+	if len(variante.Results) != 1 || variante.Results[0].Status != ItemCreated || variante.Results[0].ProductID == publicID {
+		t.Fatalf("otra capacidad debe ser otro producto: %+v", variante)
+	}
+
+	// Sin marca no hay confianza suficiente: dos tiendas, dos productos.
+	send(open(sourceA, storeA), item("RIPLEY-3", "Congelador horizontal 200L "+tag, "", "https://ripley.example.test/p/3"))
+	sinMarca := send(open(sourceB, storeB), item("FALABELLA-3", "Congelador horizontal 200L "+tag, "", "https://falabella.example.test/p/4"))
+	if len(sinMarca.Results) != 1 || sinMarca.Results[0].Status != ItemCreated {
+		t.Fatalf("sin marca cada tienda conserva su producto: %+v", sinMarca)
+	}
+	if got := countProducts(); got != 4 {
+		t.Fatalf("productos = %d, quiero 4 (2 del artículo compartido y su variante, 2 sin marca)", got)
+	}
+}
