@@ -1,6 +1,12 @@
 # syntax=docker/dockerfile:1
 # Build context: backend/  (docker build -f docker/all-apis/Dockerfile backend)
-FROM golang:1.27.4-alpine AS builder
+# El builder corre en la arquitectura del host ($BUILDPLATFORM) y compila para
+# la del clúster ($TARGETARCH). Go compila cruzado sin CGO, así que no hace
+# falta emular el toolchain. La etapa final sigue siendo $TARGETPLATFORM.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+
+# Arquitectura destino (amd64 en UCT, arm64 al construir en local).
+ARG TARGETARCH
 
 WORKDIR /app
 
@@ -10,7 +16,7 @@ RUN go mod download
 COPY . .
 
 # Binario estático y reproducible (sin CGO, sin rutas locales embebidas).
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o all-apis ./cmd/all-apis
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o all-apis ./cmd/all-apis
 
 FROM alpine:3.22
 

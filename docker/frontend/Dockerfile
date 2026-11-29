@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 # Build context: raíz del repo  (docker build -f docker/frontend/Dockerfile .)
 # Exclusiones del contexto: docker/frontend/Dockerfile.dockerignore
-FROM node:24-alpine AS builder
+# El builder corre en la arquitectura del host ($BUILDPLATFORM) y la imagen
+# final queda en la del clúster ($TARGETPLATFORM). `dist` son archivos
+# estáticos: no importa qué arquitectura los generó. Evita emular node bajo
+# qemu, que aborta en uv__io_poll (EEXIST) en kernels 6.8.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS builder
 
 WORKDIR /app
 
