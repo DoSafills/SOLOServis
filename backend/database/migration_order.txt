@@ -127,3 +127,6 @@
 
 # issue #191: slug de proveedor, categoría unificada del servicio y atributos dinámicos.
 049_service_ingestion.sql
+
+# 050: elimina el producto demo SEED-WHIRLPOOL-WRS571CIHZ creado por 048.
+050_delete_seed_producto_demo.sql

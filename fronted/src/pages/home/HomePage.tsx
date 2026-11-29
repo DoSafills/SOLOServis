@@ -149,7 +149,9 @@ export default function HomePage({
       })
       .catch((error: unknown) => {
         if (active)
-          setProductsError(error instanceof Error ? error.message : "Product API no disponible.");
+          setProductsError(
+            error instanceof Error ? error.message : "No se pudieron cargar los productos.",
+          );
       })
       .finally(() => {
         if (active) setProductsLoadedAttempt(productsAttempt);
@@ -167,7 +169,9 @@ export default function HomePage({
       })
       .catch((error: unknown) => {
         if (active)
-          setServicesError(error instanceof Error ? error.message : "Services API no disponible.");
+          setServicesError(
+            error instanceof Error ? error.message : "No se pudieron cargar los servicios.",
+          );
       })
       .finally(() => {
         if (active) setServicesLoadedAttempt(servicesAttempt);
@@ -613,7 +617,7 @@ export default function HomePage({
                 className="col-span-full rounded-xl border border-rose-300/20 bg-rose-950/30 p-4 text-sm text-rose-200"
                 role="alert"
               >
-                Product API: {productsError}
+                {productsError}
                 <button
                   type="button"
                   onClick={() => {
@@ -634,7 +638,7 @@ export default function HomePage({
             )}
             {!productsLoading && !productsError && featuredProducts.length === 0 && (
               <p className="col-span-full py-4 text-sm text-muted">
-                Product API no devolvió productos destacados.
+                No se encontraron productos destacados.
               </p>
             )}
             {featuredProducts.map((p) => (
@@ -681,7 +685,7 @@ export default function HomePage({
                 className="col-span-full rounded-xl border border-rose-300/20 bg-rose-950/30 p-4 text-sm text-rose-200"
                 role="alert"
               >
-                Services API: {servicesError}
+                {servicesError}
                 <button
                   type="button"
                   onClick={() => {
@@ -702,7 +706,7 @@ export default function HomePage({
             )}
             {!servicesLoading && !servicesError && featuredServices.length === 0 && (
               <p className="col-span-full py-4 text-sm text-muted">
-                Services API no devolvió servicios populares.
+                No se encontraron servicios populares.
               </p>
             )}
             {featuredServices.map((s) => (

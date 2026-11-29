@@ -133,12 +133,14 @@ func TestList_VacioDevuelveArreglo(t *testing.T) {
 	}
 }
 
+// TestGetByPublicID_Feliz comprueba que el detalle entregue la URL de la oferta
+// seleccionada junto con los datos básicos del servicio.
 func TestGetByPublicID_Feliz(t *testing.T) {
 	store := &fakeStore{
 		service: generated.GetServiceByPublicIDRow{ID: 7, PublicID: uuidOf(t, testServiceID), Name: "Fibra 600", CategoryName: "Internet"},
 		offers: []generated.ListServiceOffersRow{{
 			ID: 3, ServiceID: 7, ProviderName: "Movistar",
-			ServiceUrl: pgtype.Text{String: "https://catalogo.movistar.cl/planes/600", Valid: true},
+			ServiceUrl: "https://catalogo.movistar.cl/planes/600",
 		}},
 	}
 	rec, _ := serve(t, store, "/services/"+testServiceID)

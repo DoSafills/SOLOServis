@@ -167,7 +167,7 @@ export default function FavoritesPage({
           </h2>
           <p className="mt-2 text-sm text-muted">
             {loadError
-              ? "Revisa la conexión con las APIs e inténtalo nuevamente."
+              ? "Revisa tu conexión e inténtalo nuevamente."
               : "Es posible que ya no estén disponibles en el catálogo."}
           </p>
         </section>

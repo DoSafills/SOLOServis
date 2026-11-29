@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Page, Service } from "../../types";
 import { getServices } from "../../services/api/api";
 import ServiceCard from "../../components/services/ServiceCard";
+import RangeFilter from "../../components/common/RangeFilter";
 import {
   Breadcrumb,
   EmptyState,
@@ -46,8 +47,31 @@ const emptyFilters: ServiceFilterState = {
   availableOnly: false,
 };
 
+/**
+ * Comprueba si un valor tiene forma de objeto para validar estado restaurado.
+ * Recibe un valor desconocido y devuelve true cuando es un registro no nulo.
+ */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+/**
+ * Valida el rango de precios antes de filtrar. Recibe el mínimo y el máximo
+ * como texto y devuelve un mensaje en español cuando son inválidos.
+ */
+function getPriceRangeError(min: string, max: string): string | null {
+  const minimum = min.trim() === "" ? null : Number(min);
+  const maximum = max.trim() === "" ? null : Number(max);
+  if (
+    (minimum !== null && (!Number.isFinite(minimum) || minimum < 0)) ||
+    (maximum !== null && (!Number.isFinite(maximum) || maximum < 0))
+  ) {
+    return "Los precios deben ser números iguales o mayores que cero.";
+  }
+  if (minimum !== null && maximum !== null && minimum > maximum) {
+    return "El precio mínimo no puede ser mayor que el precio máximo.";
+  }
+  return null;
 }
 
 const serviceSortSessionCodec: SessionStorageCodec<SortOption> = {
@@ -72,7 +96,8 @@ const decodeServiceFilter = (value: unknown): ServiceFilterState | undefined => 
     !Array.isArray(selectedProviders) ||
     !selectedProviders.every((provider) => typeof provider === "string") ||
     typeof availableOnly !== "boolean" ||
-    !isRecord(selectedSpecs)
+    !isRecord(selectedSpecs) ||
+    getPriceRangeError(priceMin, priceMax) !== null
   ) {
     return undefined;
   }
@@ -102,8 +127,17 @@ const serviceFiltersSessionCodec: SessionStorageCodec<ServiceFilterState> = {
   }),
 };
 
+/**
+ * Normaliza mayúsculas y espacios para comparar filtros sin distinguir
+ * variaciones de escritura. Recibe el texto visible y devuelve su clave.
+ */
 const normalizeFilterValue = (value: string) => value.trim().toLocaleLowerCase("es");
 
+/**
+ * Construye las características y sus valores a partir de los servicios de
+ * la categoría o búsqueda activa. Recibe la lista base y devuelve opciones
+ * ordenadas, sin depender de los filtros seleccionados para que no desaparezcan.
+ */
 const getServiceSpecFilters = (services: Service[]) =>
   [...new Set(services.flatMap((service) => Object.keys(service.specs)))]
     .sort((a, b) => a.localeCompare(b, "es"))
@@ -119,6 +153,77 @@ const getServiceSpecFilters = (services: Service[]) =>
     }))
     .filter((spec) => spec.values.length > 0);
 
+/**
+ * Obtiene el rango de precios de los servicios base para dibujar el slider.
+ * Recibe la lista sin filtros aplicados y devuelve límites finitos y ordenados.
+ */
+const getServicePriceRange = (services: Service[]) => {
+  const prices = services
+    .map((service) => service.monthlyPrice)
+    .filter((price) => Number.isFinite(price) && price >= 0);
+  if (prices.length === 0) return { min: 0, max: 0 };
+  return prices.reduce(
+    (range, price) => ({ min: Math.min(range.min, price), max: Math.max(range.max, price) }),
+    { min: prices[0], max: prices[0] },
+  );
+};
+
+interface FilterCheckboxProps {
+  checked: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}
+
+/**
+ * Muestra una opción de filtro con el mismo aspecto de las categorías de
+ * productos. Recibe su estado, etiqueta y manejador de cambio; devuelve una
+ * casilla accesible con fondo, foco y marca coherentes con la selección actual.
+ */
+function FilterCheckbox({ checked, label, onChange }: FilterCheckboxProps) {
+  return (
+    <label
+      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-within:ring-2 focus-within:ring-prime/40 ${
+        checked
+          ? "bg-prime-muted font-semibold text-prime"
+          : "text-muted-2 hover:bg-surface-2 hover:text-text"
+      }`}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(event) => onChange(event.target.checked)}
+          className="sr-only"
+        />
+        <span
+          aria-hidden="true"
+          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+            checked ? "border-prime bg-prime text-[#181714]" : "border-bd bg-surface-2"
+          }`}
+        >
+          {checked && (
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path
+                d="m3.5 8 3 3 6-6"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </span>
+        <span>{label}</span>
+      </span>
+    </label>
+  );
+}
+
+/**
+ * Renderiza el catálogo de servicios y sus filtros locales. Recibe la ruta,
+ * las acciones del catálogo y los estados de favoritos, comparación y carrito;
+ * devuelve la página completa sin realizar escrituras ni cambiar la API.
+ */
 export default function ServicesPage({
   query,
   category,
@@ -151,21 +256,56 @@ export default function ServicesPage({
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [filterError, setFilterError] = useState<string | null>(null);
   const perPage = 6;
   const { priceMin, priceMax, selectedProviders, selectedSpecs, availableOnly } = activeFilters;
+  const [priceMinDraft, setPriceMinDraft] = useState(priceMin);
+  const [priceMaxDraft, setPriceMaxDraft] = useState(priceMax);
 
+  /**
+   * Mezcla los filtros activos y vuelve a la primera página. Recibe el parche
+   * a aplicar y no devuelve nada.
+   */
   const updateActiveFilters = (update: Partial<ServiceFilterState>) => {
     setActiveFilters((previous) => ({ ...previous, ...update }));
     setPage(1);
   };
 
+  /**
+   * Actualiza los filtros mediante su estado anterior y vuelve a la primera
+   * página. Recibe la función de transformación y no devuelve nada.
+   */
   const updateActiveFiltersWith = (update: (current: ServiceFilterState) => ServiceFilterState) => {
     setActiveFilters(update);
     setPage(1);
   };
 
+  /**
+   * Aplica el rango de precio elegido en tiempo real. Recibe ambos extremos,
+   * limpia el filtro cuando ocupa todo el rango disponible y valida antes de
+   * filtrar; no devuelve nada.
+   */
+  const updatePriceRange = (nextMinValue: string, nextMaxValue: string) => {
+    const nextMin = Number(nextMinValue) <= servicePriceRange.min ? "" : nextMinValue;
+    const nextMax = Number(nextMaxValue) >= servicePriceRange.max ? "" : nextMaxValue;
+    setPriceMinDraft(nextMin);
+    setPriceMaxDraft(nextMax);
+
+    const validationError = getPriceRangeError(nextMin, nextMax);
+    if (validationError) {
+      setFilterError(validationError);
+      return;
+    }
+    setFilterError(null);
+    updateActiveFilters({ priceMin: nextMin, priceMax: nextMax });
+  };
+
   useEffect(() => {
     let cancelled = false;
+    /**
+     * Carga los servicios una sola vez y conserva el resultado si el componente
+     * sigue montado. No recibe parámetros y no devuelve nada.
+     */
     async function loadServices() {
       setLoading(true);
       setError(null);
@@ -209,6 +349,7 @@ export default function ServicesPage({
     a.localeCompare(b, "es"),
   );
   const specFilters = getServiceSpecFilters(matchingServices);
+  const servicePriceRange = getServicePriceRange(matchingServices);
   const minimumPrice = priceMin ? Number(priceMin) : null;
   const maximumPrice = priceMax ? Number(priceMax) : null;
 
@@ -243,12 +384,20 @@ export default function ServicesPage({
     return 0;
   });
   const paginated = filtered.slice((page - 1) * perPage, page * perPage);
+  /**
+   * Cuenta las restricciones activas para mostrar el acceso para limpiarlas.
+   * Recibe el estado de filtros y devuelve la suma de selecciones y rangos.
+   */
   const getFilterCount = (filters: ServiceFilterState) =>
     filters.selectedProviders.size +
     Object.values(filters.selectedSpecs).reduce((count, values) => count + values.size, 0) +
     Number(Boolean(filters.priceMin || filters.priceMax)) +
     Number(filters.availableOnly);
 
+  /**
+   * Alterna un proveedor y actualiza los resultados de inmediato. Recibe el
+   * nombre visible del proveedor y no devuelve nada.
+   */
   const toggleProvider = (provider: string) => {
     updateActiveFiltersWith((current) => {
       const next = new Set(current.selectedProviders);
@@ -258,6 +407,10 @@ export default function ServicesPage({
     });
   };
 
+  /**
+   * Alterna un valor de característica y actualiza los resultados de inmediato.
+   * Recibe el nombre de la característica y el valor visible, y no devuelve nada.
+   */
   const toggleSpecValue = (name: string, value: string) => {
     const normalizedValue = normalizeFilterValue(value);
     updateActiveFiltersWith((current) => {
@@ -271,58 +424,49 @@ export default function ServicesPage({
     });
   };
 
-  const clearFilters = () => updateActiveFilters({ ...emptyFilters });
+  /** Elimina todos los filtros y sus borradores, y vuelve a la primera página. */
+  const clearFilters = () => {
+    setPriceMinDraft("");
+    setPriceMaxDraft("");
+    setFilterError(null);
+    updateActiveFilters({ ...emptyFilters });
+  };
+  /** Navega al catálogo completo de servicios sin consulta ni categoría. */
   const goToAllServices = () => navigate({ id: "search-services", query: "" });
+  /**
+   * Construye el panel de filtros para escritorio o móvil. No recibe parámetros
+   * y devuelve los controles conectados al estado local, sin recargar la página.
+   */
   const renderFilters = () => (
     <div className="space-y-2">
       <details className="border-b border-bd pb-2" open>
         <summary className="cursor-pointer list-none py-2 text-sm font-semibold text-text">
           Precio del servicio <span className="float-right text-muted">⌄</span>
         </summary>
-        <div className="flex gap-2 pb-2 pt-1">
-          <label className="min-w-0 flex-1 text-xs text-muted">
-            Mínimo
-            <input
-              type="number"
-              min="0"
-              value={priceMin}
-              onChange={(event) => updateActiveFilters({ priceMin: event.target.value })}
-              placeholder="$0"
-              className="mt-1 w-full rounded-lg border border-bd bg-surface-2 px-2.5 py-2 text-sm text-text placeholder:text-muted focus:border-prime focus:outline-none"
-            />
-          </label>
-          <label className="min-w-0 flex-1 text-xs text-muted">
-            Máximo
-            <input
-              type="number"
-              min="0"
-              value={priceMax}
-              onChange={(event) => updateActiveFilters({ priceMax: event.target.value })}
-              placeholder="Sin límite"
-              className="mt-1 w-full rounded-lg border border-bd bg-surface-2 px-2.5 py-2 text-sm text-text placeholder:text-muted focus:border-prime focus:outline-none"
-            />
-          </label>
-        </div>
+        <RangeFilter
+          label="Precio del servicio"
+          min={servicePriceRange.min}
+          max={servicePriceRange.max}
+          step="any"
+          valueMin={priceMinDraft}
+          valueMax={priceMaxDraft}
+          prefix="$"
+          onChange={updatePriceRange}
+        />
       </details>
 
       <details className="border-b border-bd pb-2">
         <summary className="cursor-pointer list-none py-2 text-sm font-semibold text-text">
           Proveedor <span className="float-right text-muted">⌄</span>
         </summary>
-        <div className="max-h-48 space-y-2 overflow-y-auto pb-2 pt-1">
+        <div className="max-h-48 space-y-1 overflow-y-auto pb-2 pt-1">
           {providers.map((provider) => (
-            <label
+            <FilterCheckbox
               key={provider}
-              className="flex cursor-pointer items-center gap-2 text-sm text-text"
-            >
-              <input
-                type="checkbox"
-                checked={selectedProviders.has(provider)}
-                onChange={() => toggleProvider(provider)}
-                className="accent-prime"
-              />
-              <span>{provider}</span>
-            </label>
+              checked={selectedProviders.has(provider)}
+              label={provider}
+              onChange={() => toggleProvider(provider)}
+            />
           ))}
         </div>
       </details>
@@ -331,15 +475,11 @@ export default function ServicesPage({
         <summary className="cursor-pointer list-none py-2 text-sm font-semibold text-text">
           Disponibilidad <span className="float-right text-muted">⌄</span>
         </summary>
-        <label className="flex cursor-pointer items-center gap-2 pb-2 pt-1 text-sm text-text">
-          <input
-            type="checkbox"
-            checked={availableOnly}
-            onChange={(event) => updateActiveFilters({ availableOnly: event.target.checked })}
-            className="accent-prime"
-          />
-          Solo servicios con oferta
-        </label>
+        <FilterCheckbox
+          checked={availableOnly}
+          label="Solo servicios con oferta"
+          onChange={(checked) => updateActiveFilters({ availableOnly: checked })}
+        />
       </details>
 
       {specFilters.length > 0 && (
@@ -351,22 +491,14 @@ export default function ServicesPage({
             {specFilters.map((spec) => (
               <fieldset key={spec.name}>
                 <legend className="mb-1.5 text-xs font-semibold text-muted">{spec.name}</legend>
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   {spec.values.map((value) => (
-                    <label
+                    <FilterCheckbox
                       key={value}
-                      className="flex cursor-pointer items-start gap-2 text-xs text-text"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={
-                          selectedSpecs[spec.name]?.has(normalizeFilterValue(value)) ?? false
-                        }
-                        onChange={() => toggleSpecValue(spec.name, value)}
-                        className="mt-0.5 accent-prime"
-                      />
-                      <span>{value}</span>
-                    </label>
+                      checked={selectedSpecs[spec.name]?.has(normalizeFilterValue(value)) ?? false}
+                      label={value}
+                      onChange={() => toggleSpecValue(spec.name, value)}
+                    />
                   ))}
                 </div>
               </fieldset>
@@ -425,6 +557,59 @@ export default function ServicesPage({
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8">
+      {filterError && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Cerrar error"
+            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setFilterError(null)}
+          />
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="service-filter-error-title"
+            className="relative w-full max-w-md rounded-2xl border border-bd bg-surface p-6 shadow-2xl"
+          >
+            <div className="mb-4 flex items-start justify-between gap-4">
+              <h2 id="service-filter-error-title" className="text-lg font-semibold text-text">
+                Revisa los filtros del servicio
+              </h2>
+              <button
+                type="button"
+                aria-label="Cerrar"
+                onClick={() => setFilterError(null)}
+                className="rounded-full border border-bd p-2 text-muted transition-colors hover:text-text"
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  aria-hidden="true"
+                >
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </div>
+            <p className="text-sm text-muted" role="alert">
+              {filterError}
+            </p>
+            <div className="mt-6 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setFilterError(null)}
+                className="rounded-lg bg-gradient-to-r from-prime to-prime-dark px-4 py-2 text-sm font-semibold text-[#181714] transition hover:brightness-110"
+              >
+                Entendido
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       <Breadcrumb
         items={[
           { label: "Inicio", onClick: () => navigate({ id: "home" }) },
@@ -489,7 +674,7 @@ export default function ServicesPage({
       </div>
 
       <div className="flex gap-6">
-        <aside className="hidden lg:block w-56 shrink-0 rounded-2xl border border-bd bg-surface p-5 self-start sticky top-24 shadow-sm">
+        <aside className="sticky top-28 hidden max-h-[calc(100dvh-10rem)] w-60 shrink-0 self-start overflow-y-auto overscroll-contain rounded-2xl border border-bd bg-surface p-4 shadow-xl shadow-black/10 lg:block">
           <h3 className="text-sm font-semibold text-text mb-5">Filtros</h3>
           {renderFilters()}
         </aside>
@@ -500,7 +685,7 @@ export default function ServicesPage({
               className="absolute inset-0 bg-black/60 backdrop-blur-sm"
               onClick={() => setFiltersOpen(false)}
             />
-            <div className="absolute right-0 top-0 bottom-0 w-72 border-l border-bd bg-surface p-6 overflow-y-auto shadow-2xl">
+            <div className="absolute bottom-0 right-0 top-0 w-80 max-w-[90vw] overflow-y-auto overscroll-contain border-l border-bd bg-surface p-5 shadow-2xl">
               <div className="flex items-center justify-between mb-6">
                 <h3 className="text-sm font-semibold text-text">Filtros</h3>
                 <button
