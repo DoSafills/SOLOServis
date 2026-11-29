@@ -133,3 +133,6 @@
 
 # TAL-255: fusiona los duplicados entre tiendas que ya existían; no aborta, omite.
 051_merge_duplicate_products_across_stores.sql
+
+# TAL-255: parejas de productos dudosos para revisión humana (no se fusionan solas).
+052_product_match_candidate.sql

@@ -645,6 +645,8 @@ database/Readme.md
 
 - `051_merge_duplicate_products_across_stores.sql` (TAL-255): la misma fusión de la 042 aplicada a lo que ya estaba duplicado entre tiendas. A diferencia de ella **no aborta**: si un duplicado tiene datos de usuario o una oferta que choca con otra del superviviente en la misma tienda, lo omite con un `NOTICE` y lo deja para fusionar a mano, así un dato de usuario nunca detiene un despliegue. Es idempotente.
 
+- `052_product_match_candidate.sql` (TAL-255): tabla `product_match_candidate` con las parejas de productos que se parecen pero no lo suficiente para unirlos solos. Los ids de producto quedan en `NULL` cuando el producto se borra (`ON DELETE SET NULL`, no en cascada): al aceptar la pareja se borra el producto fusionado y el caso resuelto tiene que seguir ahí como auditoría.
+
 ---
 
 # 11. Acceso a datos y sqlc
@@ -850,6 +852,17 @@ Cada ítem se procesa en **una sola transacción**: producto, imagen, oferta e h
 Cuando un ítem coincide con un producto ya catalogado (por SKU, SKU de la tienda en la oferta, marca + modelo, tienda + URL de la oferta o marca + categoría + nombre normalizado), Ingestion solo actualiza la oferta: el catálogo lo cura el admin. Las excepciones son la imagen (TAL-243) y la descripción: si el producto no tiene ninguna imagen activa, se guarda `product.imageUrl`; si no tiene descripción, se guarda `product.description`. Nunca se reemplaza una imagen o descripción existente ni se reactiva una URL que el admin desactivó.
 
 **Un producto, varias tiendas (TAL-255).** El mismo artículo publicado en Ripley y en Falabella queda en **un solo producto** con una oferta por publicación. La identidad se busca del peldaño más exacto al más débil: `product.sku`, `product_offer.store_sku` de esa tienda, marca + modelo, URL normalizada de la misma tienda y, al final, marca + categoría + nombre sin distinguir mayúsculas ni espacios repetidos **en cualquier tienda**. El SKU que publica cada tienda vive en su oferta (`product_offer.store_sku`) porque `product.sku` es `UNIQUE` y solo puede guardar uno. Sin marca no se une nada: el nombre por sí solo no es confianza suficiente, y dos capacidades o variantes de la misma marca siguen siendo productos distintos. Reingerir la misma publicación actualiza su oferta y no crea otra.
+
+**Parejas dudosas (TAL-255).** Lo que se parece pero no coincide (`242L NO FROST ALTUS` contra `242L No Frost Altus Refrigerador`) no se fusiona solo: se propone a una persona. La similitud combina Levenshtein y palabras en común, y **si los números de los dos nombres no coinciden** (400L contra 555L) el puntaje queda bajo el umbral: son productos distintos de la misma marca.
+
+| Ruta | Qué hace | Quién |
+| --- | --- | --- |
+| `POST /ingestion/match-candidates/scan` | Recorre los productos de la misma marca y categoría y guarda las parejas nuevas. Body opcional `{"minScore":0.85}`; sin body usa el umbral por defecto. Repetirlo no duplica ni revive una pareja rechazada. | Token del scraper o admin |
+| `GET /ingestion/match-candidates?status=pending&limit=&offset=` | Lista las parejas de mayor a menor puntaje, con `X-Total-Count`. Cada una trae los dos productos con su marca, categoría, tiendas y cantidad de ofertas. | Token del scraper o admin |
+| `POST /ingestion/match-candidates/{id}/accept` | Fusiona la pareja: sobrevive el producto con más ofertas (luego más imágenes y menor id), el otro mueve ofertas, historial, imágenes y atributos y se borra. Responde `keptProductId`, `mergedProductId` y `offersMoved`. | Solo admin |
+| `POST /ingestion/match-candidates/{id}/reject` | Deja los dos productos separados y la pareja registrada como rechazada. | Solo admin |
+
+`accept` responde `409 conflict` sin tocar nada si el producto que se borraría tiene interés, reseña, carrito o comparación, o si dos ofertas de la misma tienda comparten la URL normalizada: en los dos casos la fusión se hace a mano. El caso resuelto **no se borra** al fusionar (`ON DELETE SET NULL`), así queda la auditoría de quién fusionó qué.
 
 **Servicios (issue #191).** `POST /ingestion/runs` acepta `targetType` (`product` por defecto, o `service`). Una corrida de servicio no lleva `storeId`: la fuente es un proveedor (`data_source.source_type = 'provider'`) y cada ítem declara `provider {slug,name}`. Los ítems de servicio van a `POST /ingestion/runs/{id}/services` con `externalId` (opcional), `externalUrl`, `service {name,categorySlug,description,imageUrl,attributes}` y `offer {price,currency,billingPeriod,installationCost,contractPeriod,available,coverageSummary,additionalCosts}`. Igual que en producto, el ítem completo se aplica en una transacción: proveedor, servicio, atributos y oferta. La identidad es `(provider_id, external_id)` cuando llega `externalId` y, sin él, `(provider_id, externalUrl)` sin query string; hace falta porque hay proveedores que publican varios planes en una sola URL. Los atributos se validan contra `categories`/`category_attributes` y se guardan en `service_attribute_value`; la API pública de servicios lee esa tabla y deja la legada `service_specification_value` solo para lo ya cargado. El detalle de `/services` y `/services/{id}` expone `serviceUrl` con la página del plan en el proveedor (`service_offer.service_url`), para que el frontend pueda enlazar la oferta; las ofertas antiguas sin URL devuelven `""`.
 
