@@ -159,7 +159,10 @@ const getComparableUnit = (value: string): string =>
     .replace(/\b(maxim[oa]s?|minim[oa]s?|soportad[oa]s?|hasta|aprox(?:imad[oa]mente)?)\b/g, "")
     .replace(/[^a-z#]+/g, " ")
     .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    .replace(/\b(?:litro|litros|lts|lt|l)\b/g, "l")
+    .replace(/\bkwh\s*(?:por|\/)?\s*mes\b/g, "kwh/mes")
+    .replace(/\b(?:kw|kilowatt|kilowatts)\s*(?:por|\/)?\s*mes\b/g, "kwh/mes");
 
 /**
  * Convierte una clase energética A–G y sus signos «+» en una puntuación ordenable.
