@@ -205,7 +205,10 @@ def extract_detail(
                 if error is None and converted is not None:
                     values["product.description"] = converted
 
-    properties = {**product_properties(html), **_table_properties(html)}
+    properties = {
+        name: _normalize_store_dependent_specification(name, value)
+        for name, value in {**product_properties(html), **_table_properties(html)}.items()
+    }
     property_aliases = {
         "hecho_en": ("Hecho en", "País de origen", "Pais de origen"),
         "condicion_producto": ("Condición del producto", "Condicion del producto"),
@@ -270,6 +273,28 @@ def _table_properties(markup: str) -> dict[str, str]:
         if name and value:
             result[name] = value
     return result
+
+
+def _normalize_store_dependent_specification(name: str, value: str) -> str:
+    """Marca garantías y plazos como dependientes de la tienda.
+
+    @param name Nombre de la especificación publicada.
+    @param value Valor extraído desde la ficha.
+    @returns El valor original o una leyenda neutral para datos comerciales.
+    @why Una misma publicación puede tener garantías y plazos distintos por tienda.
+    """
+    normalized = collapse_ws(name).lower()
+    store_dependent_terms = (
+        "garant",
+        "plazo",
+        "duración en condiciones",
+        "disponibilidad de",
+        "años",
+        "meses",
+    )
+    if any(term in normalized for term in store_dependent_terms):
+        return "Depende de la tienda"
+    return value
 
 
 def apply_detail(item: Item, values: dict[str, Any]) -> list[str]:
