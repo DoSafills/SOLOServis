@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
 import type { Page, Product, StoreOffer } from "../../types";
-import { formatExactUpdateDate, relativeUpdate } from "../../services/utils/productUtils";
+import {
+  formatExactUpdateDate,
+  formatPriceUpdate,
+  keepLatestOfferPerStore,
+} from "../../services/utils/productUtils";
 import {
   getProductById,
   getProductReviews,
   type ApiProductReview,
 } from "../../services/api/products";
+import { getCategoryBySlug, type CategoryAttribute } from "../../services/api/categories";
+import { getProductOfferUpdates, type ApiProductOfferUpdate } from "../../services/api/stores";
 import {
   Breadcrumb,
   FavoriteButton,
@@ -15,11 +21,8 @@ import {
 } from "../../components/common/ui";
 import PriceHistory from "../../components/products/PriceHistory";
 import PriceOfferComparison from "./PriceOfferComparison";
-import {
-  getProductCategoryGroup,
-  getProductSubtype,
-  getProductSubtypeSearchQuery,
-} from "../../constants/productCatalog";
+import { getProductSubtype, getProductSubtypeSearchQuery } from "../../constants/productCatalog";
+import { findProductCategoryPath } from "../../constants/categoryTree";
 
 interface Props {
   productId: string;
@@ -42,6 +45,12 @@ const primarySpecificationPatterns = [
   /(velocidad|programa|rendimiento)/i,
 ];
 
+/**
+ * Selecciona las cuatro especificaciones más útiles para el resumen del producto.
+ *
+ * @param specs Especificaciones disponibles del producto.
+ * @returns Las características prioritarias y, si faltan, las primeras adicionales.
+ */
 const getPrimarySpecifications = (specs: Record<string, string>): ProductSpecification[] => {
   const entries = Object.entries(specs) as ProductSpecification[];
   const primary: ProductSpecification[] = [];
@@ -62,6 +71,12 @@ const getPrimarySpecifications = (specs: Record<string, string>): ProductSpecifi
   return primary;
 };
 
+/**
+ * Agrupa las especificaciones del producto en secciones de la ficha.
+ *
+ * @param specs Especificaciones que se quieren organizar.
+ * @returns Los grupos con título y características asignadas.
+ */
 const groupProductSpecifications = (specs: Record<string, string>) => {
   const groups = [
     { title: "Capacidad y carga", test: /(capacidad|volumen|carga|soporte)/i },
@@ -94,6 +109,62 @@ const groupProductSpecifications = (specs: Record<string, string>) => {
     .filter((group) => group.items.length > 0);
 };
 
+type ProductAttributes = Record<string, string | number | boolean>;
+
+/**
+ * Convierte una clave técnica de atributo (capacidad_litros) en una etiqueta
+ * legible (Capacidad litros). Solo se usa cuando la categoría no entrega el
+ * label de ese atributo.
+ * @param key Clave del atributo.
+ * @returns La etiqueta con la primera letra en mayúscula.
+ */
+const formatAttributeKey = (key: string): string =>
+  key
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .replace(/^./, (char) => char.toLocaleUpperCase("es"));
+
+/**
+ * Arma las especificaciones visibles del producto desde los atributos que
+ * devuelve Product API, con la etiqueta y la unidad que define la categoría.
+ * Product API entrega los datos en `attributes` y deja `specs` vacío, así que
+ * esta conversión es la que llena las tablas de características de la ficha.
+ * @param attributes Atributos tipados del producto.
+ * @param definitions Definiciones de la categoría, para label y unidad.
+ * @returns Un mapa nombre → valor listo para las tablas de la ficha.
+ */
+const buildSpecifications = (
+  attributes: ProductAttributes | undefined,
+  definitions: CategoryAttribute[],
+): Record<string, string> => {
+  const definitionsByKey = new Map(definitions.map((definition) => [definition.key, definition]));
+  const specifications: Record<string, string> = {};
+
+  for (const [key, rawValue] of Object.entries(attributes ?? {})) {
+    const definition = definitionsByKey.get(key);
+    const label = definition
+      ? `${definition.label}${definition.unit ? ` (${definition.unit})` : ""}`
+      : formatAttributeKey(key);
+    specifications[label] =
+      typeof rawValue === "boolean" ? (rawValue ? "Sí" : "No") : String(rawValue);
+  }
+
+  return specifications;
+};
+
+/**
+ * Muestra la ficha de un producto, sus características, historial y ofertas por tienda.
+ *
+ * @param productId Identificador del producto que se quiere mostrar.
+ * @param navigate Callback para cambiar de página.
+ * @param isFavorite Indica si el producto está en favoritos.
+ * @param isComparing Indica si el producto está en el comparador.
+ * @param onToggleFavorite Callback para alternar el favorito.
+ * @param onToggleCompare Callback para alternar la comparación.
+ * @param cartProductIds Productos que ya están en el carrito.
+ * @param onAddToCart Callback para agregar una oferta al carrito.
+ * @returns La ficha completa del producto con una oferta reciente por tienda.
+ */
 export default function ProductDetailPage({
   productId,
   navigate,
@@ -107,6 +178,10 @@ export default function ProductDetailPage({
   const [productState, setProductState] = useState<{
     requestKey: string;
     value: Product | null;
+  } | null>(null);
+  const [offerUpdateState, setOfferUpdateState] = useState<{
+    requestKey: string;
+    updates: ApiProductOfferUpdate[];
   } | null>(null);
   const [loadedRequestKey, setLoadedRequestKey] = useState("");
   const [selectedImage, setSelectedImage] = useState(0);
@@ -122,10 +197,31 @@ export default function ProductDetailPage({
     requestKey: string;
     message: string;
   } | null>(null);
+  const [categoryDefinitions, setCategoryDefinitions] = useState<{
+    slug: string;
+    attributes: CategoryAttribute[];
+  }>({ slug: "", attributes: [] });
   const [loadAttempt, setLoadAttempt] = useState(0);
   const requestKey = `${productId}:${loadAttempt}`;
   const loading = loadedRequestKey !== requestKey;
-  const product = productState?.requestKey === requestKey ? productState.value : null;
+  const storedProduct = productState?.requestKey === requestKey ? productState.value : null;
+  const offerUpdates = offerUpdateState?.requestKey === requestKey ? offerUpdateState.updates : [];
+  const product = storedProduct
+    ? {
+        ...storedProduct,
+        offers: keepLatestOfferPerStore(
+          storedProduct.offers.map((offer) => {
+            const update = offerUpdates.find((item) => item.offerId === offer.offerId);
+            return update ? { ...offer, lastUpdated: update.lastUpdated } : offer;
+          }),
+        ),
+      }
+    : null;
+  const latestOfferUpdate = product?.offers.reduce<string | undefined>((latest, offer) => {
+    const updatedAt = offer.lastUpdated;
+    if (!updatedAt || !formatExactUpdateDate(updatedAt)) return latest;
+    return !latest || Date.parse(updatedAt) > Date.parse(latest) ? updatedAt : latest;
+  }, undefined);
   const reviews = reviewState?.requestKey === requestKey ? reviewState.items : [];
   const currentProductError = productError?.requestKey === requestKey ? productError.message : null;
   const currentReviewsError = reviewsError?.requestKey === requestKey ? reviewsError.message : null;
@@ -135,11 +231,34 @@ export default function ProductDetailPage({
     let cancelled = false;
     const currentRequestKey = `${productId}:${loadAttempt}`;
 
+    getProductOfferUpdates(productId)
+      .then((updates) => {
+        if (!cancelled && updates) {
+          setOfferUpdateState({ requestKey: currentRequestKey, updates });
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn("No se pudieron cargar las fechas de verificación de ofertas.", error);
+      });
+
     getProductById(productId)
       .then((result) => {
         if (!cancelled) {
           setSelectedImage(0);
           setProductState({ requestKey: currentRequestKey, value: result });
+          setCategoryDefinitions({ slug: result?.categorySlug ?? "", attributes: [] });
+          const slug = result?.categorySlug;
+          if (slug) {
+            // Las etiquetas de los atributos viven en la definición de la
+            // categoría; si falla, quedan las claves técnicas del producto.
+            getCategoryBySlug(slug)
+              .then((category) => {
+                if (!cancelled) {
+                  setCategoryDefinitions({ slug, attributes: category.attributes });
+                }
+              })
+              .catch(() => undefined);
+          }
         }
       })
       .catch((error: unknown) => {
@@ -147,7 +266,7 @@ export default function ProductDetailPage({
           setProductState({ requestKey: currentRequestKey, value: null });
           setProductError({
             requestKey: currentRequestKey,
-            message: error instanceof Error ? error.message : "Product API no disponible.",
+            message: error instanceof Error ? error.message : "No se pudo cargar el producto.",
           });
         }
       })
@@ -168,8 +287,7 @@ export default function ProductDetailPage({
         if (!cancelled) {
           setReviewsError({
             requestKey: currentRequestKey,
-            message:
-              error instanceof Error ? error.message : "Product API no disponible para reseñas.",
+            message: error instanceof Error ? error.message : "No se pudieron cargar las reseñas.",
           });
         }
       });
@@ -214,22 +332,37 @@ export default function ProductDetailPage({
               onClick={() => setLoadAttempt((attempt) => attempt + 1)}
               className="mt-4 rounded-xl border border-prime px-4 py-2 text-sm font-semibold text-prime"
             >
-              Reintentar Product API
+              Reintentar carga del producto
             </button>
           </>
         ) : (
-          <p className="text-muted">Product API no encontró este producto.</p>
+          <p className="text-muted">No se encontró este producto.</p>
         )}
       </div>
     );
 
-  const primarySpecifications = getPrimarySpecifications(product.specs);
-  const specificationGroups = groupProductSpecifications(product.specs);
+  const specifications =
+    Object.keys(product.specs).length > 0
+      ? product.specs
+      : buildSpecifications(
+          product.attributes,
+          categoryDefinitions.slug === product.categorySlug ? categoryDefinitions.attributes : [],
+        );
+  const primarySpecifications = getPrimarySpecifications(specifications);
+  const specificationGroups = groupProductSpecifications(specifications);
   const productImages = [...new Set([product.image, ...product.images].filter(Boolean))];
-  const isHomeProduct = getProductCategoryGroup(product.category) === "home";
+  // Ruta NV (Hogar > Electrodomésticos > Refrigeradores) desde el slug que
+  // entrega el backend; si el producto aún no tiene slug, se cae al nombre legacy.
+  const categoryPath = product.categorySlug
+    ? (findProductCategoryPath(product.categorySlug) ?? [])
+    : [];
   const productSubcategory = product.subcategory.trim() || getProductSubtype(product);
+  const lastCategoryPathName = categoryPath.at(-1)?.name ?? "";
+  // La ruta NV ya termina en la subcategoría, así que solo se agrega un tramo
+  // extra cuando la subcategoría aporta un nombre distinto.
   const hasDistinctSubcategory =
-    productSubcategory.toLocaleLowerCase("es") !== product.category.toLocaleLowerCase("es");
+    productSubcategory.toLocaleLowerCase("es") !== product.category.toLocaleLowerCase("es") &&
+    productSubcategory.toLocaleLowerCase("es") !== lastCategoryPathName.toLocaleLowerCase("es");
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8">
@@ -240,17 +373,33 @@ export default function ProductDetailPage({
             label: "Productos",
             onClick: () => navigate({ id: "search-products", query: "" }),
           },
-          {
-            label: isHomeProduct ? "Hogar" : product.category,
-            onClick: () =>
-              isHomeProduct
-                ? navigate({ id: "search-products", query: "", productGroup: "home" })
-                : navigate({
-                    id: "search-products",
-                    query: "",
-                    category: product.category,
-                  }),
-          },
+          ...(categoryPath.length > 0
+            ? categoryPath.map((node, index) => ({
+                label: node.name,
+                ...(index < categoryPath.length - 1
+                  ? {
+                      onClick: () =>
+                        navigate({
+                          id: "search-products",
+                          query: "",
+                          category: node.slug,
+                          categoryContext: node.name,
+                          resetFilters: true,
+                        }),
+                    }
+                  : {}),
+              }))
+            : [
+                {
+                  label: product.category,
+                  onClick: () =>
+                    navigate({
+                      id: "search-products",
+                      query: "",
+                      category: product.category,
+                    }),
+                },
+              ]),
           ...(hasDistinctSubcategory
             ? [
                 {
@@ -279,15 +428,21 @@ export default function ProductDetailPage({
             }}
             className="rounded-2xl overflow-hidden h-[420px] md:h-[520px] mb-3"
           >
-            <img
-              src={productImages[selectedImage] ?? product.image}
-              alt={product.name}
-              className="w-full h-full object-contain p-4 transition-all duration-200"
-              style={{
-                background:
-                  "radial-gradient(circle at top, rgba(209,168,90,0.12), transparent 40%)",
-              }}
-            />
+            {productImages.length > 0 ? (
+              <img
+                src={productImages[selectedImage] ?? productImages[0]}
+                alt={product.name}
+                className="w-full h-full object-contain p-4 transition-all duration-200"
+                style={{
+                  background:
+                    "radial-gradient(circle at top, rgba(209,168,90,0.12), transparent 40%)",
+                }}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-muted">
+                Sin imagen
+              </div>
+            )}
           </div>
 
           <div className="flex gap-2 overflow-x-auto pb-1">
@@ -328,9 +483,13 @@ export default function ProductDetailPage({
             </div>
             <p
               className="mt-2 text-xs text-muted"
-              title={formatExactUpdateDate(product.updatedAt) ?? "Actualización desconocida"}
+              title={
+                formatExactUpdateDate(latestOfferUpdate) ?? "Fecha de actualización no disponible"
+              }
             >
-              Producto actualizado: {relativeUpdate(product.updatedAt)}
+              {latestOfferUpdate
+                ? `Última verificación de precios: ${formatPriceUpdate(latestOfferUpdate)}`
+                : "Fecha de actualización no disponible"}
             </p>
           </div>
 
@@ -417,6 +576,7 @@ export default function ProductDetailPage({
         history={product.priceHistory}
         offerHistory={product.offerPriceHistory}
         currentOfferPrice={product.offerPrice}
+        offers={product.offers}
       />
 
       {/* Reviews */}

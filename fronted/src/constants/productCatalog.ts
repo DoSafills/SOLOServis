@@ -1,21 +1,6 @@
 import type { Product } from "../types";
 import type { CategoryIconName } from "../components/common/CategoryIcon";
 
-export const PRODUCT_TYPE_ICONS = {
-  appliances: "refrigerator",
-  technology: "bolt",
-  computing: "laptop",
-  phones: "phone",
-  gaming: "gamepad",
-  home: "house",
-} as const;
-
-export const CATEGORY_SECTION_ICONS = {
-  home: "house",
-  technology: "bolt",
-  other: "grid",
-} as const;
-
 export const SERVICE_CATEGORY_ICONS = {
   internet: "wifi",
   security: "shield",
@@ -23,56 +8,6 @@ export const SERVICE_CATEGORY_ICONS = {
   technicians: "wrench",
   other: "grid",
 } as const;
-
-export const PRODUCT_TYPES = [
-  {
-    id: "appliances",
-    name: "Electrodomésticos",
-    icon: PRODUCT_TYPE_ICONS.appliances,
-    color: "#FB923C",
-    pattern:
-      /electrodomest|refriger|nevera|freezer|congelador|microonda|lavador|secador|lavavajilla|horno|cocina|aspirador|cafetera|licuadora|freidora|batidora|tostador|hervidor|plancha|ventilador|calefactor|aire acondicionado/,
-  },
-  {
-    id: "technology",
-    name: "Tecnología",
-    icon: PRODUCT_TYPE_ICONS.technology,
-    color: "#E8001B",
-    pattern:
-      /televisor|television|\btv\b|reloj|smartwatch|audif|auricular|headphone|parlante|speaker|camara|proyector|audio|microfono/,
-  },
-  {
-    id: "computing",
-    name: "Computación",
-    icon: PRODUCT_TYPE_ICONS.computing,
-    color: "#818CF8",
-    pattern: /notebook|laptop|computador|computadora|desktop|impresora|monitor|tablet/,
-  },
-  {
-    id: "phones",
-    name: "Celulares",
-    icon: PRODUCT_TYPE_ICONS.phones,
-    color: "#F472B6",
-    pattern: /celular|smartphone|iphone|telefono movil|telefono celular/,
-  },
-  {
-    id: "gaming",
-    name: "Gaming",
-    icon: PRODUCT_TYPE_ICONS.gaming,
-    color: "#A78BFA",
-    pattern: /gaming|gamer|consola|playstation|xbox|nintendo|videojuego|gamepad/,
-  },
-  {
-    id: "home",
-    name: "Hogar y muebles",
-    icon: PRODUCT_TYPE_ICONS.home,
-    color: "#34D399",
-    pattern:
-      /electrodomest|refriger|nevera|freezer|congelador|microonda|lavador|secador|lavavajilla|horno|cocina|aspirador|cafetera|licuadora|freidora|batidora|tostador|hervidor|plancha|ventilador|calefactor|aire acondicionado|mueble|mesa|silla|sofa|cama|escritorio|colchon|decoracion|alfombra|ropero|estante/,
-  },
-] as const;
-
-export type ProductTypeId = (typeof PRODUCT_TYPES)[number]["id"];
 
 const PRODUCT_SUBTYPES = [
   { name: "Televisores", pattern: /televisor|television|\btv\b/ },
@@ -90,7 +25,10 @@ const PRODUCT_SUBTYPES = [
   { name: "Aire acondicionado", pattern: /aire acondicionado|climatizador/ },
   { name: "Ventiladores y calefactores", pattern: /ventilador|calefactor|estufa electrica/ },
   { name: "Notebooks", pattern: /notebook|laptop|macbook|computador portatil/ },
-  { name: "Celulares", pattern: /celular|smartphone|iphone|telefono movil|telefono celular/ },
+  {
+    name: "Celulares",
+    pattern: /celular|smartphone|iphone|telefonia|telefono movil|telefono celular/,
+  },
   { name: "Relojes inteligentes", pattern: /reloj|smartwatch/ },
   { name: "Audífonos y audio", pattern: /audif|auricular|headphone|parlante|speaker|audio/ },
   { name: "Monitores", pattern: /monitor/ },
@@ -105,12 +43,22 @@ const PRODUCT_SUBTYPES = [
   },
 ];
 
+/**
+ * Normaliza un texto para compararlo: quita tildes y lo pasa a minúsculas.
+ * @param value Texto original.
+ * @returns El texto sin diacríticos y en minúsculas.
+ */
 const normalize = (value: string): string =>
   value
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLocaleLowerCase();
 
+/**
+ * Elige el ícono de una categoría de servicio a partir de su nombre.
+ * @param name Nombre de la categoría de servicio.
+ * @returns Nombre del ícono; "grid" si no reconoce el nombre.
+ */
 export const getServiceCategoryIcon = (name: string): CategoryIconName => {
   const normalized = normalize(name);
   if (/internet|telefon|telecom/.test(normalized)) return SERVICE_CATEGORY_ICONS.internet;
@@ -122,6 +70,11 @@ export const getServiceCategoryIcon = (name: string): CategoryIconName => {
   return SERVICE_CATEGORY_ICONS.other;
 };
 
+/**
+ * Elige el ícono de una categoría de producto a partir de su nombre.
+ * @param name Nombre de la categoría o del tipo de producto.
+ * @returns Nombre del ícono; "grid" si no reconoce el nombre.
+ */
 export const getProductCategoryIcon = (name: string): CategoryIconName => {
   const normalized = normalize(name);
   if (/refriger|nevera|freezer|congel/.test(normalized)) return "refrigerator";
@@ -154,36 +107,12 @@ export const getProductCategoryIcon = (name: string): CategoryIconName => {
   return "grid";
 };
 
-export type ProductCategoryGroup = "home" | "technology" | "other";
-
-export const getProductCategoryGroup = (name: string): ProductCategoryGroup => {
-  const normalized = normalize(name);
-  if (
-    /hogar|mueble|mesa|silla|sofa|cama|electrodom|refriger|lavado|lavadora|secadora|cocina|microonda|horno|aspirador|freidora|cafetera|licuadora|batidora|lavavajilla|tostador|hervidor|ventilador|calefactor/.test(
-      normalized,
-    )
-  ) {
-    return "home";
-  }
-  if (
-    /tecnolog|electron|televisor|television|\btv\b|videojuego|computacion|computador|notebook|telefon|audio|gaming|consola|celular|smartphone/.test(
-      normalized,
-    )
-  ) {
-    return "technology";
-  }
-  return "other";
-};
-
-export const productMatchesType = (product: Product, typeId: string): boolean => {
-  const type = PRODUCT_TYPES.find((candidate) => candidate.id === typeId);
-  if (!type) return true;
-
-  return type.pattern.test(
-    normalize(`${product.category} ${product.subcategory} ${product.name} ${product.model}`),
-  );
-};
-
+/**
+ * Infiere el tipo concreto de un producto (Televisores, Notebooks…) con los
+ * patrones de PRODUCT_SUBTYPES. Se usa para nombrar las tarjetas del catálogo.
+ * @param product Producto a clasificar.
+ * @returns Nombre del tipo; si ninguno calza, la categoría o "Otros productos".
+ */
 export const getProductSubtype = (product: Product): string => {
   const searchableText = normalize(
     `${product.category} ${product.subcategory} ${product.name} ${product.model}`,
@@ -193,24 +122,41 @@ export const getProductSubtype = (product: Product): string => {
   return subtype?.name ?? (product.category.trim() || "Otros productos");
 };
 
-export const productMatchesSubtype = (product: Product, subtype: string): boolean =>
-  getProductSubtype(product) === subtype;
-
-export const getProductSubtypeSearchQuery = (subtype: string): string => {
-  const queries: Record<string, string> = {
-    "Freidoras de aire": "freidora",
-    Refrigeradores: "refrigerador",
-    Microondas: "microondas",
-    Lavadoras: "lavadora",
-    Secadoras: "secadora",
-    Lavavajillas: "lavavajilla",
-    "Hornos y cocinas": "horno",
-    Aspiradoras: "aspiradora",
-    Cafeteras: "cafetera",
-    Licuadoras: "licuadora",
-    "Tostadores y hervidores": "hervidor",
-    "Aire acondicionado": "aire",
-    "Ventiladores y calefactores": "ventilador",
-  };
-  return queries[subtype] ?? subtype;
+// Claves normalizadas con `normalize`: el tipo se compara sin tildes ni
+// mayúsculas, así "Camaras" y "Cámaras" encuentran la misma raíz.
+const SUBTYPE_SEARCH_QUERIES: Record<string, string> = {
+  televisores: "televisor",
+  notebooks: "notebook",
+  "consolas y gaming": "consola",
+  monitores: "monitor",
+  camaras: "camara",
+  "relojes inteligentes": "smartwatch",
+  "freidoras de aire": "freidora",
+  refrigeradores: "refrigerador",
+  microondas: "microondas",
+  lavadoras: "lavadora",
+  secadoras: "secadora",
+  lavavajillas: "lavavajilla",
+  "hornos y cocinas": "horno",
+  aspiradoras: "aspiradora",
+  cafeteras: "cafetera",
+  licuadoras: "licuadora",
+  "tostadores y hervidores": "hervidor",
+  "aire acondicionado": "aire",
+  "ventiladores y calefactores": "ventilador",
 };
+
+/**
+ * Devuelve el texto de búsqueda que acota una tarjeta de tipo dentro de su
+ * categoría. Es una raíz de palabra que aparece en el nombre de los productos
+ * de ese tipo ("televisor" encuentra "Televisor LG…").
+ *
+ * La búsqueda del backend exige que cada palabra aparezca en el producto, así
+ * que mandar el nombre de la tarjeta ("Consolas y gaming") devolvía 0
+ * resultados (TAL-244). Los tipos sin una palabra común en sus productos
+ * (Celulares, Audífonos y audio, Muebles…) no tienen entrada.
+ * @param subtype Nombre del tipo, como lo devuelve getProductSubtype.
+ * @returns La raíz de búsqueda, o "" si el tipo no tiene una confiable.
+ */
+export const getProductSubtypeSearchQuery = (subtype: string): string =>
+  SUBTYPE_SEARCH_QUERIES[normalize(subtype.trim())] ?? "";

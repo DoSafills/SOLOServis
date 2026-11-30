@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/DoSafills/SOLOServis/backend/internal/apiutil"
+	assistantapi "github.com/DoSafills/SOLOServis/backend/internal/assistant"
 	"github.com/DoSafills/SOLOServis/backend/internal/authz"
 	"github.com/DoSafills/SOLOServis/backend/internal/categories"
 	"github.com/DoSafills/SOLOServis/backend/internal/comparison"
 	"github.com/DoSafills/SOLOServis/backend/internal/features"
 	"github.com/DoSafills/SOLOServis/backend/internal/httpx"
+	"github.com/DoSafills/SOLOServis/backend/internal/httpx/chiroute"
 	"github.com/DoSafills/SOLOServis/backend/internal/ingestion"
 	"github.com/DoSafills/SOLOServis/backend/internal/pricing"
 	"github.com/DoSafills/SOLOServis/backend/internal/products"
@@ -78,31 +80,30 @@ func adminOnly(db *pgxpool.Pool, logger *slog.Logger) func(http.Handler) http.Ha
 	return authz.New(authz.NewPostgresSessions(db), os.Getenv("INTERNAL_API_TOKEN"), logger).RequireAdmin
 }
 
+// ingestionOnly protege /ingestion/*: sesión con rol admin o INGESTION_API_TOKEN,
+// el token que usa el scraper (TAL-199, H3). INTERNAL_API_TOKEN no sirve aquí y
+// INGESTION_API_TOKEN no sirve en ninguna otra ruta: si alguien compromete el
+// pod del scraper, puede cargar ofertas pero no es admin del resto de las APIs.
+// Recibe el pool para validar sesiones y el logger; devuelve el middleware.
+func ingestionOnly(db *pgxpool.Pool, logger *slog.Logger) func(http.Handler) http.Handler {
+	return authz.New(authz.NewPostgresSessions(db), os.Getenv("INGESTION_API_TOKEN"), logger).RequireAdmin
+}
+
+// newRouter arma el router de una API: middlewares del estándar TAL-78, CORS,
+// GET /health y las rutas de cada registrar. Recibe el nombre que responde
+// /health, el pool de PostgreSQL, el origen permitido por CORS y los
+// registrars de la API. Devuelve el router listo; las rutas inexistentes y
+// los métodos no permitidos responden problem+json (TAL-245).
 func newRouter(name string, db *pgxpool.Pool, frontendURL string, registrars ...routeRegistrar) *chi.Mux {
 	r := chi.NewRouter()
+	chiroute.UseProblemFallbacks(r)
 	logger := useStandardMiddleware(r)
-	r.Use(corsMiddleware(frontendURL))
+	r.Use(httpx.NewCORS(frontendURL))
 	r.Get("/health", HealthHandler(name, db))
 	for _, register := range registrars {
 		register(r, db, logger)
 	}
 	return r
-}
-
-func corsMiddleware(frontendURL string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", frontendURL)
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Total-Count")
-			if req.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			next.ServeHTTP(w, req)
-		})
-	}
 }
 
 // useStandardMiddleware aplica el estándar TAL-78: RequestID → AccessLog → Recover.
@@ -167,6 +168,7 @@ func registerSearchRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger) {
 	r.Get("/search/popular-products", handler.PopularProducts)
 	r.Get("/search/presets", handler.Presets)
 	r.Get("/search/presets/{slug}", handler.PresetProducts)
+	r.Get("/search/alternatives", handler.Alternatives)
 	r.Get("/search/facets", handler.Facets)
 	r.Get("/search/categories", handler.Categories)
 	r.Get("/search/brands", handler.Brands)
@@ -175,14 +177,34 @@ func registerSearchRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger) {
 }
 
 func registerComparisonRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger) {
-	handler := comparison.NewHandler(comparison.NewRepository(db), logger)
-	session := authz.New(authz.NewPostgresSessions(db), "", logger).RequireSession
+	repository := comparison.NewRepository(db)
+	handler := comparison.NewHandler(repository, logger)
+
+	// Asistente de comparación (IA): público, con rate limit por IP. Con
+	// AI_PROVIDER=auto usa Gemini si hay AI_API_KEY y, si no, el respondedor
+	// local sobre la matriz; `off` deja la ruta en 503 ai_unavailable.
+	assistantCfg, err := assistantapi.LoadConfig()
+	if err != nil {
+		logger.Error("assistant_config_invalid", "error", err.Error())
+		assistantCfg = assistantapi.DefaultConfig()
+	}
+	prompt, err := assistantapi.SystemPrompt()
+	if err != nil {
+		logger.Error("assistant_prompt_invalid", "error", err.Error())
+	}
+	assistantService := assistantapi.NewService(
+		assistantapi.NewProviderFromConfig(assistantCfg, logger),
+		assistantCfg, prompt, assistantapi.NewPostgresRecorder(db), logger,
+	)
+	assistantHandler := assistantapi.NewHandler(repository, assistantService, logger)
 
 	// Públicos: comparar sin guardar y buscar alternativas compatibles.
 	r.Get("/comparisons/products/compare", handler.Compare)
 	r.Get("/comparisons/compatible/{productId}", handler.Compatible)
+	r.Post("/comparisons/assistant", assistantHandler.Ask)
 
 	// Comparaciones guardadas: el usuario sale de la sesión (corrige S3).
+	session := authz.New(authz.NewPostgresSessions(db), "", logger).RequireSession
 	r.Group(func(r chi.Router) {
 		r.Use(session)
 		r.Post("/comparisons/products", handler.Create)
@@ -202,16 +224,33 @@ func registerIngestionRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger
 	runs := ingestion.NewRepository(db)
 	processor := ingestion.NewProcessor(runs, products.NewRepository(db), pricing.NewRepository(db),
 		pricing.NewHTTPNotifier(), logger)
-	handler := ingestion.NewHandler(runs, processor, logger)
+	handler := ingestion.NewHandler(runs, processor, ingestion.NewHTTPNotifier(), logger)
 
-	// Solo el scraper (INTERNAL_API_TOKEN) o un admin.
+	// Solo el scraper (INGESTION_API_TOKEN) o un admin.
 	r.Group(func(r chi.Router) {
-		r.Use(adminOnly(db, logger))
+		r.Use(ingestionOnly(db, logger))
 		r.Post("/ingestion/runs", handler.OpenRun)
 		r.Get("/ingestion/runs", handler.ListRuns)
 		r.Get("/ingestion/runs/{id}", handler.GetRun)
 		r.Post("/ingestion/runs/{id}/items", handler.AddItems)
+		r.Post("/ingestion/runs/{id}/services", handler.AddServices)
 		r.Post("/ingestion/runs/{id}/finish", handler.FinishRun)
+	})
+
+	// Revisión de productos que podrían ser el mismo artículo publicado en otra
+	// tienda (TAL-255). El barrido y la lista usan el mismo token que la ingesta;
+	// aceptar y rechazar exigen admin: fusionar es una decisión de catálogo y no
+	// algo que el scraper pueda hacer por su cuenta.
+	candidates := ingestion.NewMatchHandler(runs, logger)
+	r.Group(func(r chi.Router) {
+		r.Use(ingestionOnly(db, logger))
+		r.Post("/ingestion/match-candidates/scan", candidates.Scan)
+		r.Get("/ingestion/match-candidates", candidates.List)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(adminOnly(db, logger))
+		r.Post("/ingestion/match-candidates/{id}/accept", candidates.Accept)
+		r.Post("/ingestion/match-candidates/{id}/reject", candidates.Reject)
 	})
 }
 
@@ -222,6 +261,7 @@ func registerServiceRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger) 
 }
 
 func registerUserRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger) {
+	profile := newProfileHandler(db, logger)
 	r.Get("/users", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{
@@ -232,6 +272,11 @@ func registerUserRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger) {
 	// El token debe ser del mismo usuario que se pide; otro id responde 404,
 	// como si no existiera (TAL-125, H4: la sesión la valida authz).
 	session := authz.New(authz.NewPostgresSessions(db), "", logger).RequireSession
+	// Perfil: el usuario sale de la sesión, nunca de la ruta ni del body.
+	r.With(session).Patch("/users/me", profile.PatchMe)
+	r.With(session).Post("/users/me/avatar", profile.UploadAvatar)
+	// La foto se sirve sin sesión: un <img> no puede enviar el bearer token.
+	r.Get("/users/{publicID}/avatar", profile.GetAvatar)
 	r.With(session).Get("/users/{id}", func(w http.ResponseWriter, req *http.Request) {
 		current, _ := authz.SessionFrom(req.Context())
 		if chi.URLParam(req, "id") != strconv.Itoa(int(current.UserID)) {

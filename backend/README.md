@@ -249,7 +249,7 @@ Contiene las funcionalidades relacionadas con el catálogo, precios y operacione
 |---|---|---|
 | Product API | Productos, detalles, características y categorías. | `/products` |
 | Store API | Tiendas y sus ofertas. | `/stores` |
-| Service API | Servicios y proveedores. | `/services` |
+| Service API | Servicios, proveedores y URL externa. | `/services` |
 | Pricing API | Precios, ofertas e historial de precios. | `/offers` |
 | Search API | Búsqueda, filtros y facetas. | `/search` |
 | Comparison API | Comparación de productos y servicios. | `/comparisons` |
@@ -451,7 +451,12 @@ Las variables pueden obtenerse del entorno de ejecución o del archivo `.env`.
 | `SERVICE_API_URL` | Dirección interna de Service API. |
 | `PRICING_API_URL` | Dirección interna de Pricing API. |
 | `NOTIFICATION_API_URL` | Dirección interna de Notification API. |
-| `INTERNAL_API_TOKEN` | Token para operaciones internas autorizadas (mínimo 32 caracteres; si es más corto se ignora). |
+| `INTERNAL_API_TOKEN` | Token para operaciones internas autorizadas (mínimo 32 caracteres; si es más corto se ignora). No abre `/ingestion/*`. |
+| `INGESTION_API_TOKEN` | Token del scraper: lo único que abre `/ingestion/*` además de una sesión admin, y no sirve en ninguna otra ruta (TAL-199). Mínimo 32 caracteres. |
+| `AI_PROVIDER` | Proveedor del asistente de comparación (`auto` por defecto: Gemini con `AI_API_KEY`). En el clúster es `compatible` (DeepSeek). |
+| `AI_MODEL` | Modelo del asistente (`gemini-3.5-flash` por defecto; en el clúster `deepseek-chat`). |
+| `AI_API_KEY` | Clave del proveedor. **Solo backend.** Sin ella `auto` responde 503 `ai_unavailable`: la ruta no genera texto propio. En el clúster vive en el Secret `soloservis-ai`. |
+| `AI_BASE_URL` | Opcional; URL base del proveedor compatible OpenAI (`https://api.deepseek.com/v1` en el clúster). Cambiarla basta para apuntar a otro endpoint. |
 | `LOG_LEVEL` | Nivel de registro de eventos. |
 
 ## 8.2 Archivo `.env`
@@ -472,6 +477,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5432/soloservis
 API_DOMAIN=
 GATEWAY_URL=
 INTERNAL_API_TOKEN=
+INGESTION_API_TOKEN=
 LOG_LEVEL=
 ```
 
@@ -631,6 +637,16 @@ Documentación complementaria:
 database/Readme.md
 ```
 
+## 10.5 Migraciones recientes
+
+- `042_merge_duplicate_products.sql` (TAL-191): fusiona productos activos duplicados que comparten marca, categoría y nombre normalizado. Conserva el producto con más ofertas, mueve las ofertas (con su historial de precios) e imágenes, y copia atributos y especificaciones que falten al superviviente. Es idempotente, termina sin hacer nada si no quedan duplicados y aborta si un duplicado tiene datos de usuario (interés, reseña, carrito o comparación) para fusionarlo a mano. Está al final de `migration_order.txt`.
+
+- `051_product_identity_across_stores.sql` (TAL-255): agrega `product_offer.store_sku` (el SKU que la tienda publica en esa oferta) y los dos índices que sostienen el matcher entre tiendas: `(store_id, lower(store_sku))` y `(brand_id, category_ref, nombre normalizado)`.
+
+- `052_merge_duplicate_products_across_stores.sql` (TAL-255): la misma fusión de la 042 aplicada a lo que ya estaba duplicado entre tiendas. A diferencia de ella **no aborta**: si un duplicado tiene datos de usuario o una oferta que choca con otra del superviviente en la misma tienda, lo omite con un `NOTICE` y lo deja para fusionar a mano, así un dato de usuario nunca detiene un despliegue. Es idempotente.
+
+- `053_product_match_candidate.sql` (TAL-255): tabla `product_match_candidate` con las parejas de productos que se parecen pero no lo suficiente para unirlos solos. Los ids de producto quedan en `NULL` cuando el producto se borra (`ON DELETE SET NULL`, no en cascada): al aceptar la pareja se borra el producto fusionado y el caso resuelto tiene que seguir ahí como auditoría.
+
 ---
 
 # 11. Acceso a datos y sqlc
@@ -783,6 +799,7 @@ internal/authz/
 | Authz | Validación de sesiones y permisos. |
 | User API | Información asociada a los usuarios. |
 | INTERNAL_API_TOKEN | Autorización de operaciones internas. |
+| INGESTION_API_TOKEN | Autorización del scraper, solo en `/ingestion/*`. |
 
 ## 13.2 Reglas de seguridad
 
@@ -830,7 +847,44 @@ PostgreSQL
 
 La API de Ingestion administra ejecuciones de integración y procesa los productos y ofertas recibidos.
 
-Las operaciones internas están protegidas por autorización administrativa o `INTERNAL_API_TOKEN`, según corresponda.
+Cada ítem se procesa en **una sola transacción**: producto, imagen, oferta e historial de precios se confirman juntos o se revierten juntos (`internal/ingestion/processor.go`). Un fallo a mitad de camino no deja productos huérfanos ni productos sin su oferta.
+
+Cuando un ítem coincide con un producto ya catalogado (por SKU, SKU de la tienda en la oferta, marca + modelo, tienda + URL de la oferta o marca + categoría + nombre normalizado), Ingestion solo actualiza la oferta: el catálogo lo cura el admin. Las excepciones son la imagen (TAL-243) y la descripción: si el producto no tiene ninguna imagen activa, se guarda `product.imageUrl`; si no tiene descripción, se guarda `product.description`. Nunca se reemplaza una imagen o descripción existente ni se reactiva una URL que el admin desactivó.
+
+**Un producto, varias tiendas (TAL-255).** El mismo artículo publicado en Ripley y en Falabella queda en **un solo producto** con una oferta por publicación. La identidad se busca del peldaño más exacto al más débil: `product.sku`, `product_offer.store_sku` de esa tienda, marca + modelo, URL normalizada de la misma tienda y, al final, marca + categoría + nombre sin distinguir mayúsculas ni espacios repetidos **en cualquier tienda**. El SKU que publica cada tienda vive en su oferta (`product_offer.store_sku`) porque `product.sku` es `UNIQUE` y solo puede guardar uno. Sin marca no se une nada: el nombre por sí solo no es confianza suficiente, y dos capacidades o variantes de la misma marca siguen siendo productos distintos. Reingerir la misma publicación actualiza su oferta y no crea otra.
+
+**Parejas dudosas (TAL-255).** Lo que se parece pero no coincide (`242L NO FROST ALTUS` contra `242L No Frost Altus Refrigerador`) no se fusiona solo: se propone a una persona. La similitud combina Levenshtein y palabras en común, y **si los números de los dos nombres no coinciden** (400L contra 555L) el puntaje queda bajo el umbral: son productos distintos de la misma marca.
+
+| Ruta | Qué hace | Quién |
+| --- | --- | --- |
+| `POST /ingestion/match-candidates/scan` | Recorre los productos de la misma marca y categoría y guarda las parejas nuevas. Body opcional `{"minScore":0.85}`; sin body usa el umbral por defecto. Repetirlo no duplica ni revive una pareja rechazada. | Token del scraper o admin |
+| `GET /ingestion/match-candidates?status=pending&limit=&offset=` | Lista las parejas de mayor a menor puntaje, con `X-Total-Count`. Cada una trae los dos productos con su marca, categoría, tiendas y cantidad de ofertas. | Token del scraper o admin |
+| `POST /ingestion/match-candidates/{id}/accept` | Fusiona la pareja: sobrevive el producto con más ofertas (luego más imágenes y menor id), el otro mueve ofertas, historial, imágenes y atributos y se borra. Responde `keptProductId`, `mergedProductId` y `offersMoved`. | Solo admin |
+| `POST /ingestion/match-candidates/{id}/reject` | Deja los dos productos separados y la pareja registrada como rechazada. | Solo admin |
+
+`accept` responde `409 conflict` sin tocar nada si el producto que se borraría tiene interés, reseña, carrito o comparación, o si dos ofertas de la misma tienda comparten la URL normalizada: en los dos casos la fusión se hace a mano. El caso resuelto **no se borra** al fusionar (`ON DELETE SET NULL`), así queda la auditoría de quién fusionó qué.
+
+**Servicios (issue #191).** `POST /ingestion/runs` acepta `targetType` (`product` por defecto, o `service`). Una corrida de servicio no lleva `storeId`: la fuente es un proveedor (`data_source.source_type = 'provider'`) y cada ítem declara `provider {slug,name}`. Los ítems de servicio van a `POST /ingestion/runs/{id}/services` con `externalId` (opcional), `externalUrl`, `service {name,categorySlug,description,imageUrl,attributes}` y `offer {price,currency,billingPeriod,installationCost,contractPeriod,available,coverageSummary,additionalCosts}`. Igual que en producto, el ítem completo se aplica en una transacción: proveedor, servicio, atributos y oferta. La identidad es `(provider_id, external_id)` cuando llega `externalId` y, sin él, `(provider_id, externalUrl)` sin query string; hace falta porque hay proveedores que publican varios planes en una sola URL. Los atributos se validan contra `categories`/`category_attributes` y se guardan en `service_attribute_value`; la API pública de servicios lee esa tabla y deja la legada `service_specification_value` solo para lo ya cargado. El detalle de `/services` y `/services/{id}` expone `serviceUrl` con la página del plan en el proveedor (`service_offer.service_url`), para que el frontend pueda enlazar la oferta; las ofertas antiguas sin URL devuelven `""`.
+
+Las rutas de Ingestion aceptan una sesión admin o `INGESTION_API_TOKEN`, el token del scraper. `INTERNAL_API_TOKEN` no las abre, y el token del scraper no sirve en ninguna otra API: si alguien compromete el pod del scraper, puede cargar ofertas pero no es admin del resto (TAL-199).
+
+## 14.1 Importar el catálogo local del scraper (`cmd/ingestion-import`)
+
+`cmd/ingestion-import` carga en PostgreSQL los archivos que el scraper deja en `out/catalog/<tienda>/*.json`. No escribe la base por su cuenta: envía cada ítem al mismo `Processor` de Ingestion API, así las reglas de producto, oferta e imagen son las mismas que en la carga por HTTP. Desde `backend/`:
+
+```bash
+go run ./cmd/ingestion-import -dir ../scraper/out/catalog/ripley-cl -store-id 4
+```
+
+| Flag | Regla |
+|---|---|
+| `-dir` | obligatorio; carpeta del catálogo de una tienda. |
+| `-store-id` | obligatorio; id de la tienda en PostgreSQL (no el de la base SQLite del scraper). |
+| `-source` | opcional; nombre de la fuente (por defecto, `source.name` del archivo). |
+| `-base-url` | opcional; URL base de la tienda (por defecto, `source.baseUrl` del archivo). |
+| `-batch` | ítems por lote, entre 1 y 100 (por defecto 100). |
+
+Es idempotente: un ítem que ya está catalogado se actualiza en vez de duplicarse, y los archivos que repiten la identidad de otro ítem del mismo lote se omiten. Al terminar reporta `creados`, `actualizados`, `omitidos` y `fallidos`, junto con la cantidad de archivos leídos.
 
 Documentación relacionada:
 
@@ -873,6 +927,16 @@ para verificar el estado del servicio y su conexión con PostgreSQL.
 No todas las rutas tienen exposición pública. Algunas operaciones están reservadas para comunicación interna o requieren autenticación.
 
 El contrato detallado de Categorías, Productos, Store, Pricing, Search y Comparison se encuentra en la sección 25.
+
+### 15.1 Service API: URL externa del servicio
+
+`GET /services` y `GET /services/{publicID}` incluyen el campo `serviceUrl` en cada servicio. La URL corresponde a la primera oferta disponible, ordenada por precio e identificador, y se obtiene con este orden de respaldo:
+
+1. `service_offer.service_url`.
+2. `provider.website_url` si la URL de la oferta está vacía.
+3. Cadena vacía si ninguna de las dos está informada.
+
+La consulta se define en `database/queries/services.sql`; el DTO público expone el valor como `serviceUrl` para que el frontend decida si muestra el enlace externo.
 
 ---
 
@@ -1369,7 +1433,7 @@ Se numeran 012 y 013 porque 009–011 son de TAL-67/68. Están registradas al fi
 | `category_attributes` | `key`, `label`, `data_type`, `unit`, `required`, `comparable`, `filterable`, `min_value`, `max_value`, `max_length`, `allowed_values`, `display_order` | FK a `categories` `ON DELETE CASCADE`; UNIQUE `(category_id, key)`; CHECK `key ^[a-z][a-z0-9_]{0,63}$`; `data_type` ∈ `string`, `integer`, `decimal`, `boolean`, `enum`; `allowed_values` solo y obligatorio en `enum`; `min`/`max` solo numéricos (enteros en `integer`, `min <= max`); `max_length` solo `string` (1–255); `unit` solo numéricos |
 | `category_artworks` | `artwork_key`, `svg_content`, `updated_at` | Clave primaria; contiene los SVG estáticos de las categorías |
 
-Las tablas antiguas (`product_category`, `service_category` y sus `*_specification`) se mantienen. La migración 019 vincula `refrigeradores` con la subcategoría `Refrigeradores` bajo `Electrodomésticos`, mueve allí los productos y sus valores de especificación, y deja inactiva la raíz antigua `Refrigeracion`.
+Las tablas antiguas (`service_category` y sus `*_specification`) se mantienen. `product_category` es ahora el **único árbol de productos**: 3 niveles por `parent_category_id` (1 raíz, 2 grupo, 3 hoja; solo las hojas reciben productos), con `slug` y `level` agregados en 036, que además absorbió las tablas `categories_nv1/2/3` y `product.category_nv3_id`. `categories.legacy_product_category_id` apunta a la hoja de nivel 3 (el `category_ref` del producto); los atributos siguen colgando de `categories` (`category_ref`), no del árbol. La migración 019 vincula `refrigeradores` con la subcategoría `Refrigeradores` bajo `Electrodomésticos`, mueve allí los productos y sus valores de especificación, y deja inactiva la raíz antigua `Refrigeracion`.
 
 Seeds: `refrigeradores`, `notebooks`, `televisores` (producto) e `internet-fibra-optica` (servicio), con atributos de los cinco `data_type`.
 
@@ -1628,7 +1692,7 @@ Desde TAL-70, Product API crea, consulta, edita y lista productos usando la cate
 `POST`, `PUT` y `DELETE` exigen `Authorization: Bearer <token>`:
 
 - **Sesión de Auth API** de un usuario con `role = 'admin'` (tabla `user_session`, se compara el SHA-256 del token).
-- **Token de servicio** `INTERNAL_API_TOKEN` (mínimo 32 caracteres; si es más corto se ignora). Ingestion API lo reenvía automáticamente (`features.remoteJSON`). En `docker/compose.yml` hay un valor de desarrollo que se reemplaza con la variable de entorno `INTERNAL_API_TOKEN`.
+- **Token de servicio** `INTERNAL_API_TOKEN` (mínimo 32 caracteres; si es más corto se ignora). Pricing e Ingestion lo reenvían a Notification API. Ingestion API no lo acepta: sus rutas usan `INGESTION_API_TOKEN` (TAL-199). En `docker/compose.yml` hay un valor de desarrollo que se reemplaza con la variable de entorno `INTERNAL_API_TOKEN`.
 
 | Caso | Status | `code` |
 | --- | --- | --- |
@@ -1660,12 +1724,12 @@ Nginx sigue bloqueando desde internet todo lo que no sea GET (`limit_except GET`
 
 | Campo | Regla |
 | --- | --- |
-| `categorySlug` / `categoryId` | **Exactamente uno**. `categorySlug` es el modelo nuevo (recomendado). `categoryId` (id de `product_category`) se mantiene para Ingestion API hasta TAL-77; si esa categoría tiene equivalente nueva, se aplican sus atributos. La categoría debe ser de tipo `product`, estar activa y tener equivalente en `product_category`. |
+| `categorySlug` / `categoryId` | **Exactamente uno**. `categorySlug` se resuelve contra `categories` (los alias de `slug.go` siguen vigentes) y se escribe en la hoja de nivel 3 enlazada por `legacy_product_category_id`; la escritura guarda `category_id` con esa hoja y `category_ref` con la fila de `categories`. `categoryId` es el id de `product_category`: se acepta cualquier nivel activo, se exige que sea una hoja de nivel 3 y `category_ref` queda `NULL` si no hay fila de `categories` enlazada. Si no existe o está inactivo: `not_found`; si no es una hoja de nivel 3 activa o es de servicios: `not_enabled`. |
 | `name` | obligatorio, máximo 255 caracteres |
 | `model` / `sku` / `description` | opcionales; máximo 150 / 100 / 5000 caracteres. `sku` es único. |
 | `brandId` | opcional, mayor que 0 y existente |
 | `imageUrl` | **obligatorio en POST**, URL http(s). En PUT no se acepta (las imágenes no se editan con PUT). |
-| `attributes` | se valida con `categories.ValidateAttributes` (sección 25.1): tipos sin conversión implícita, obligatorios, rangos, largos, enum y keys desconocidas. |
+| `attributes` | se valida con `categories.ValidateAttributes` (sección 25.1): tipos sin conversión implícita, obligatorios, rangos, largos, enum y keys desconocidas. Una hoja sin fila en `categories` no define atributos: el producto se acepta sin atributos y cualquier `attributes` responde `unknown_field`. |
 
 **PUT reemplaza el producto completo**: un campo opcional omitido queda vacío y los atributos se reemplazan por los enviados.
 
@@ -1673,7 +1737,7 @@ Orden de validación (TAL-78 §3): id de ruta (400) → decodificación (400/413
 
 ### Respuestas
 
-`POST /products` (201, con `Location: /products/{publicID}`) y `PUT` (200) devuelven el mismo cuerpo que `GET /products/{publicID}`. Al formato anterior se agregan `categorySlug` (`null` si la categoría antigua no tiene equivalente) y `attributes` con valores tipados. Respuesta real del `PUT` con el body de arriba:
+`POST /products` (201, con `Location: /products/{publicID}`) y `PUT` (200) devuelven el mismo cuerpo que `GET /products/{publicID}`. Al formato anterior se agregan `categorySlug` (el slug de la hoja de nivel 3; `null` si no tiene) y `attributes` con valores tipados. Respuesta real del `PUT` con el body de arriba:
 
 ```http
 PUT /products/f670f409-4430-4758-b587-6b05153eb5e4  →  HTTP/1.1 200 OK
@@ -1702,7 +1766,8 @@ PUT /products/f670f409-4430-4758-b587-6b05153eb5e4  →  HTTP/1.1 200 OK
     "eficiencia_energetica": "A++",
     "no_frost": true,
     "peso_kg": 65.5
-  }
+  },
+  "updatedAt": "2026-11-22T15:43:49Z"
 }
 ```
 
@@ -1716,7 +1781,7 @@ Cada punto de `priceHistory` y `offerPriceHistory` conserva `date` y `price`, y 
 
 | Parámetro | Regla |
 | --- | --- |
-| `category` | id numérico de `product_category` (incluye subcategorías) **o** slug de `categories` |
+| `category` | id numérico de `product_category` **o** su slug (niveles 1–3). El alcance incluye las hojas de nivel 3 de su subárbol. Si no existe o está inactivo: 400 `not_found`. |
 | `limit` | 1–100, por defecto 100 (el catálogo actual tiene 38 productos) |
 | `offset` | ≥ 0, por defecto 0 |
 
@@ -1744,11 +1809,13 @@ El total sin paginar va en el header `X-Total-Count`. El listado usa 6 consultas
 | --- | --- | --- |
 | `publicID` no es UUID | 400 | `invalid_parameter` / `publicID` `format` |
 | `category`, `limit` u `offset` inválidos | 400 | `invalid_parameter` / `format`, `min`, `max`, `invalid_type` |
+| `category` inexistente, inactiva o con slug ambiguo | 400 | `category` `not_found` / `ambiguous` |
 | JSON malformado, campo desconocido, tipo incorrecto | 400 | `malformed_json`, `unknown_field`, `invalid_type` |
 | `Content-Type` distinto de JSON | 415 | `unsupported_media_type` |
 | Sin token / sin rol admin | 401 / 403 | `unauthorized` / `forbidden` |
 | Reglas de campos | 422 | `name` `required`/`max_length`, `categorySlug` `required`/`format`, `categoryId` `one_of`/`min`, `imageUrl` `required`/`format`, `brandId` `min` |
-| Categoría inexistente, de servicios o sin equivalente | 422 | `categorySlug`/`categoryId` `not_found` o `one_of` |
+| Categoría inexistente o inactiva | 422 | `categorySlug`/`categoryId` `not_found` |
+| Categoría sin hoja de nivel 3 activa o de servicios | 422 | `categorySlug`/`categoryId` `not_enabled` |
 | Atributos inválidos | 422 | `attributes.<key>` con `required`, `invalid_type`, `min`, `max`, `max_length`, `one_of`, `unknown_field` |
 | Marca inexistente | 422 | `brandId` `not_found` |
 | SKU duplicado | 409 | `conflict` |
@@ -2126,6 +2193,7 @@ Ya no descarga `GET /products` de Product API: consulta la base directamente.
 | GET | `/search/brands?q=` | marcas activas |
 | GET | `/search/presets` | catálogo de consultas curadas (TAL-222) |
 | GET | `/search/presets/{slug}` | ejecuta el preset: mismo formato que `/search/products` + `X-Total-Count` |
+| GET | `/search/alternatives?q=` | respuesta determinista: preset si hay coincidencia, búsqueda libre si no (TAL-226) |
 
 ### Consultas predefinidas (TAL-222)
 
@@ -2150,13 +2218,31 @@ El catálogo se valida en un test (`presets_test.go`): slug único y con formato
 título y descripción, categoría sembrada, `sort` permitido, precios válidos y
 `limit` en rango. Un preset mal escrito rompe CI, no producción.
 
+### Respuestas alternativas sin IA (TAL-226)
+
+`GET /search/alternatives?q=` empareja el texto con el catálogo y responde sin
+generar prosa:
+
+| Campo | Valor |
+| --- | --- |
+| `source` | `preset` si se usó una consulta curada; `text` si fue búsqueda libre |
+| `matched` | El preset usado, o `null` |
+| `presets` | Hasta tres sugerencias, sin el ya usado |
+| `products` | Resultados reales; total en `X-Total-Count` |
+
+La normalización quita tildes, stopwords y plurales (`notebooks` → `notebook`).
+Se exige que al menos la mitad de los tokens de la consulta estén en el
+vocabulario del preset; por debajo, se prefiere la búsqueda libre antes que
+adivinar. No hay LLM ni texto generado: `source` explica lo que pasó.
+
+
 
 ### Parámetros de `/search/products` (y de `/search/facets`, sin `sort`/`limit`/`offset`)
 
 | Parámetro | Regla |
 | --- | --- |
 | `q` | hasta 5 palabras y 200 caracteres; **cada palabra** debe aparecer en nombre, modelo, SKU o marca. Sin distinguir tildes ni mayúsculas (`translate`, sin extensiones). `%` y `_` son literales. |
-| `category` | slug de `categories` **o** id de `product_category` (incluye subcategorías) |
+| `category` | slug (niveles 1–3) o id numérico de `product_category`; el alcance incluye las hojas de nivel 3 del subárbol. Una hoja sin fila en `categories` se acepta como alcance (sin atributos definidos). |
 | `brand` | ids de marca separados por coma (hasta 20) |
 | `minPrice` / `maxPrice` | sobre el **mejor precio total** (precio + envío) de las ofertas disponibles en tiendas activas; hasta 2 decimales; `minPrice` ≤ `maxPrice` |
 | `available` | `true`: solo productos con al menos una oferta disponible |
@@ -2248,6 +2334,7 @@ GET /search/categories?q=OPTICA
 | `q`, `category`, `brand`, precios, `available`, `sort`, `limit`, `offset` inválidos | 400 | `invalid_parameter` / `max_length`, `max`, `format`, `min`, `one_of`, `invalid_type` |
 | `attr.*` sin `category` con slug | 400 | `category` `required` |
 | Categoría inexistente | 400 | `category` `not_found` |
+| Categoría con slug ambiguo entre niveles | 400 | `category` `ambiguous` |
 | Atributo desconocido / no filtrable | 400 | `attr.<key>` `unknown_field` / `not_filterable` |
 | Valor que no cumple el tipo o el enum | 400 | `attr.<key>` `invalid_type` / `one_of` |
 | Error de base de datos | 500 | `internal_error` |
@@ -2290,6 +2377,7 @@ Ya no llama a Product API ni a Pricing API: el mejor precio se calcula en SQL co
 | --- | --- | --- | --- |
 | GET | `/comparisons/products/compare?ids=a,b,c` | pública | matriz de comparación (2 a 5 productos, sin guardar) |
 | GET | `/comparisons/compatible/{productId}?limit=&offset=` | pública | alternativas de la misma categoría + `X-Total-Count` |
+| POST | `/comparisons/assistant` | pública (rate limit) | respuesta del asistente de comparación (IA) |
 | POST | `/comparisons/products` | sesión | 201 + `Location` con la comparación guardada |
 | GET | `/comparisons/products?limit=&offset=` | sesión | mis comparaciones + `X-Total-Count` |
 | GET | `/comparisons/products/{id}` | sesión (dueño) | comparación guardada con su matriz |
@@ -2313,7 +2401,9 @@ Ya no llama a Product API ni a Pricing API: el mejor precio se calcula en SQL co
 
 ### La matriz
 
-- `products`: columnas en el orden pedido, con `bestPrice` (precio total), `bestStore` y `offerCount`.
+- `products`: columnas en el orden pedido, con `bestPrice` (precio total), `bestStore`, `offerCount` y
+  `lastUpdated` (TAL-223): fecha de la última verificación de esa mejor oferta, RFC 3339 UTC, o
+  `null` si el producto no tiene ofertas. Es lo que permite decir si el precio es de hoy.
 - `attributes`: atributos **`comparable`** de la categoría (TAL-71), en `displayOrder`, con valores tipados alineados con `products` (`null` si el producto no lo tiene).
 - `specifications`: especificaciones anteriores comparables (`product_category_specification`), como texto. Se incluyen porque los productos existentes todavía no tienen atributos (TAL-70 no los migró).
 - Solo aparecen filas con al menos un valor. `differs` indica si los valores difieren (un `null` cuenta como distinto), para mostrar "solo diferencias".
@@ -2330,10 +2420,12 @@ GET /comparisons/products/compare?ids=c5b9f86a-703b-4569-9902-0ccadfcdab60,bb0aa
     { "id": "c5b9f86a-703b-4569-9902-0ccadfcdab60", "name": "Refrigerador Midea Side by Side No Frost 555 L",
       "brand": "Midea", "model": "MDRS710FGE50IN",
       "imageUrl": "https://rimage.ripley.cl/home.ripley/Attachment/WOP/1/2000406824253/full_image-2000406824253",
-      "bestPrice": "332991.00", "bestStore": "Ripley", "offerCount": 3 },
+      "bestPrice": "332991.00", "bestStore": "Ripley", "offerCount": 3,
+      "lastUpdated": "2026-11-22T15:43:48Z" },
     { "id": "bb0aa9e9-1ca2-4aff-bd18-f8fc01666b7c", "name": "Refrigerador LG French Door 530 L",
       "brand": "LG", "model": "GM53", "imageUrl": "https://placehold.co/640x640?text=DEMO-LG-FRIDGE-530",
-      "bestPrice": "899990.00", "bestStore": "Paris", "offerCount": 2 }
+      "bestPrice": "899990.00", "bestStore": "Paris", "offerCount": 2,
+      "lastUpdated": "2026-11-22T15:43:48Z" }
   ],
   "attributes": [
     { "key": "capacidad_litros", "label": "Capacidad", "dataType": "integer", "unit": "L", "values": [555, 530], "differs": true },
@@ -2346,6 +2438,70 @@ GET /comparisons/products/compare?ids=c5b9f86a-703b-4569-9902-0ccadfcdab60,bb0aa
   ]
 }
 ```
+
+### Asistente de comparación (IA)
+
+`POST /comparisons/assistant` responde en lenguaje natural una pregunta sobre los
+**productos que el usuario está comparando**. Vive en `internal/assistant/` y su
+configuración declarativa, el prompt y la allowlist de campos están en la carpeta
+raíz `assistant/`, copiada a `internal/assistant/assets/` para `go:embed`
+(`scripts/sync-assistant-assets.sh`; `--check` falla si divergen).
+
+Proveedores (`AI_PROVIDER`): `auto` (por defecto) usa Gemini si existe
+`AI_API_KEY`; sin clave la ruta responde 503 `ai_unavailable` y **no** arma una
+respuesta de plantilla. `gemini` exige clave; `pollinations` usa el endpoint
+gratuito sin clave (límite aproximado de 1 respuesta cada 45 s por IP);
+`compatible` apunta a cualquier API compatible OpenAI con `AI_BASE_URL`; `off`
+desactiva y responde 503. `AI_BASE_URL` también cambia el endpoint de Gemini sin
+tocar código. El modelo se cambia con `AI_MODEL` (por defecto
+`gemini-3.5-flash`).
+
+El clúster usa DeepSeek con el camino `compatible`, porque es más barato y no
+exige cambiar código:
+
+```env
+AI_PROVIDER=compatible
+AI_BASE_URL=https://api.deepseek.com/v1
+AI_MODEL=deepseek-chat
+AI_API_KEY=sk-...   # Secret soloservis-ai
+```
+
+Cambiar a Gemini, Groq, Ollama o un proxy propio es cambiar esas variables y
+reiniciar el pod: el binario es el mismo.
+
+```http
+POST /comparisons/assistant
+Content-Type: application/json
+
+{ "productIds": ["<uuid-a>", "<uuid-b>"], "question": "¿Cuál conviene para una familia de 5?" }
+```
+
+```json
+{
+  "answer": "Para una familia de 5, el ...",
+  "sources": ["<uuid-a>", "<uuid-b>"],
+  "provider": "gemini",
+  "model": "gemini-3.5-flash",
+  "cached": false
+}
+```
+
+- El cliente manda **solo** `productIds` (2 a 5, misma categoría, sin repetidos) y
+  `question` (1 a 300 caracteres, texto plano). El contexto (precio, tienda,
+  fecha de verificación de la oferta, atributos y especificaciones) lo arma el
+  servidor desde PostgreSQL con la matriz de `/compare`; nunca llegan imágenes,
+  URLs, descripciones ni datos de usuario.
+- Errores: `400` al decodificar, `422 validation_failed` al incumplir reglas
+  (incluida `incompatible_category`), `404 not_found` si un producto no existe,
+  `429 rate_limited` con `Retry-After` al superar 10/min o 100/día por IP y `503
+  ai_unavailable` si el proveedor falla o el asistente está en `off`. Los
+  detalles internos y la clave no aparecen en la respuesta.
+- Guardrails de salida: texto plano, mención de al menos un producto comparado y
+  largo máximo de 900 caracteres; si no se cumple, responde la frase fija de
+  rechazo de `prompts/system.es.md`.
+- Caché en memoria (24 h) por hash de IDs ordenados + pregunta normalizada. La
+  auditoría va a `ai_comparison_query` (migración 029); un fallo al auditar no
+  cambia la respuesta.
 
 <!--
 PENDIENTE: el texto original de la rama TAL-227 que se pegó termina aquí (a mitad de §12.6).

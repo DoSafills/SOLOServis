@@ -1,6 +1,7 @@
 # SOLOServis en local con la arquitectura consolidada (TAL-109): PostgreSQL,
-# los 3 procesos de dominio y el scraper. Es la misma topología "dominios" de
-# Kubernetes (k8s/components/dominios).
+# los 3 procesos de dominio, el gateway (nginx del frontend) y el scraper. Es
+# la misma topología "dominios" de Kubernetes (k8s/components/dominios): el
+# navegador entra por el gateway y él enruta cada prefijo a su proceso.
 #
 #   docker compose --env-file .env -f docker/compose.yml up -d --build
 #
@@ -35,10 +36,22 @@ x-dominio: &dominio
 
 x-dominio-env: &dominio-env
   PORT: "8080"
-  DATABASE_URL: ${NEON_DATABASE_URL:-${DATABASE_URL:-postgres://postgres:postgres@postgres:5432/soloservis}}
+  DATABASE_URL: "${NEON_DATABASE_URL:-${DATABASE_URL:-postgres://postgres:postgres@postgres:5432/soloservis}}"
   FRONTEND_URL: http://localhost:8443
-  # Credencial de DESARROLLO, solo para Compose local.
+  # Credenciales de DESARROLLO, solo para Compose local. Los puertos se
+  # publican en 127.0.0.1 (TAL-199): desde otra máquina de la red no se llega
+  # ni a la base ni a las APIs, así que estos valores conocidos no abren nada.
   INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token-solo-para-compose-local}
+  # Asistente de comparación (IA). auto = Gemini con AI_API_KEY; sin clave la
+  # ruta responde 503 ai_unavailable. La clave va en docker/.env (ignorado por
+  # git), nunca aquí. Para DeepSeek:
+  #   AI_PROVIDER=compatible
+  #   AI_BASE_URL=https://api.deepseek.com/v1
+  #   AI_MODEL=deepseek-chat
+  AI_PROVIDER: ${AI_PROVIDER:-auto}
+  AI_MODEL: ${AI_MODEL:-gemini-3.5-flash}
+  AI_BASE_URL: ${AI_BASE_URL:-}
+  AI_API_KEY: ${AI_API_KEY:-}
 
 services:
   postgres:
@@ -56,7 +69,7 @@ services:
       MIGRATIONS_DIR: /migrations
       MIGRATION_ORDER_FILE: /migration_order.txt
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
       - ../backend/database/migrations:/migrations:ro
@@ -75,17 +88,17 @@ services:
       <<: *dominio-env
       API_DOMAIN: comercial
     ports:
-      - "8081:8080" # product
-      - "8082:8080" # store
-      - "8083:8080" # service
-      - "8085:8080" # pricing
-      - "8086:8080" # search
-      - "8087:8080" # comparison
-      - "8089:8080" # favorites
-      - "8090:8080" # cart
-      - "8091:8080" # review
-      - "8092:8080" # watchlist
-      - "8093:8080" # notification
+      - "127.0.0.1:8081:8080" # product
+      - "127.0.0.1:8082:8080" # store
+      - "127.0.0.1:8083:8080" # service
+      - "127.0.0.1:8085:8080" # pricing
+      - "127.0.0.1:8086:8080" # search
+      - "127.0.0.1:8087:8080" # comparison
+      - "127.0.0.1:8089:8080" # favorites
+      - "127.0.0.1:8090:8080" # cart
+      - "127.0.0.1:8091:8080" # review
+      - "127.0.0.1:8092:8080" # watchlist
+      - "127.0.0.1:8093:8080" # notification
     depends_on:
       postgres:
         condition: service_healthy
@@ -97,8 +110,8 @@ services:
       <<: *dominio-env
       API_DOMAIN: usuarios
     ports:
-      - "8084:8080" # user
-      - "8088:8080" # auth
+      - "127.0.0.1:8084:8080" # user
+      - "127.0.0.1:8088:8080" # auth
     depends_on:
       postgres:
         condition: service_healthy
@@ -111,12 +124,52 @@ services:
       API_DOMAIN: ingestion
       # notification vive en otro dominio: sin esta URL el proceso no arranca.
       NOTIFICATION_API_URL: http://comercial:8080
+      # Token del scraper: el único que abre /ingestion/* (TAL-199).
+      INGESTION_API_TOKEN: ${SCRAPER_TOKEN:-dev-scraper-token-solo-para-compose-local}
     ports:
-      - "8094:8080" # ingestion
+      - "127.0.0.1:8094:8080" # ingestion
     depends_on:
       postgres:
         condition: service_healthy
       comercial:
+        condition: service_healthy
+
+  # Gateway: el nginx del frontend, igual que en el clúster. Publica la SPA en
+  # 8443 (el mismo puerto que `pnpm dev`, no correr los dos a la vez) y
+  # enruta /products, /auth, /cart, ... a los procesos de dominio. Sin este
+  # servicio, en local cada API se prueba por su puerto y nadie valida el
+  # enrutamiento ni el problem+json que ve el navegador.
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/frontend/Dockerfile
+    image: soloservis/frontend:local
+    container_name: soloservis_frontend
+    restart: unless-stopped
+    environment:
+      # Mismos destinos que k8s/components/dominios: el dominio sirve todas
+      # sus APIs en el puerto 8080.
+      PRODUCT_UPSTREAM: comercial:8080
+      STORE_UPSTREAM: comercial:8080
+      SERVICE_UPSTREAM: comercial:8080
+      AUTH_UPSTREAM: usuarios:8080
+      FAVORITES_UPSTREAM: comercial:8080
+      CART_UPSTREAM: comercial:8080
+      SEARCH_UPSTREAM: comercial:8080
+      COMPARISON_UPSTREAM: comercial:8080
+      REVIEW_UPSTREAM: comercial:8080
+      WATCHLIST_UPSTREAM: comercial:8080
+    ports:
+      - "8443:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      comercial:
+        condition: service_healthy
+      usuarios:
         condition: service_healthy
 
   scraper:
@@ -129,12 +182,13 @@ services:
       SCRAPER_DATA_DIR: /data
       SCRAPER_STORES_DIR: /app/stores
       SCRAPER_API_PORT: "8095"
-      SCRAPER_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token-solo-para-compose-local}
+      # Token propio del scraper (TAL-199): su API de control y /ingestion/*.
+      SCRAPER_API_TOKEN: ${SCRAPER_TOKEN:-dev-scraper-token-solo-para-compose-local}
       SCRAPER_RATE_LIMIT: 120/min
       INGESTION_API_URL: http://ingestion:8080
-      INGESTION_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token-solo-para-compose-local}
+      INGESTION_API_TOKEN: ${SCRAPER_TOKEN:-dev-scraper-token-solo-para-compose-local}
     ports:
-      - "8095:8095"
+      - "127.0.0.1:8095:8095"
     volumes:
       - scraper_data:/data
     healthcheck:

@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 // ProblemContentType es el media type de RFC 9457.
@@ -24,12 +26,18 @@ const (
 	CodeUnauthorized         = "unauthorized"
 	CodeForbidden            = "forbidden"
 	CodeNotFound             = "not_found"
+	CodeMethodNotAllowed     = "method_not_allowed"
 	CodeConflict             = "conflict"
 	CodeBodyTooLarge         = "body_too_large"
 	CodeUnsupportedMediaType = "unsupported_media_type"
 	CodeValidationFailed     = "validation_failed"
 	CodeInternalError        = "internal_error"
 	CodeServiceUnavailable   = "service_unavailable"
+	CodeRateLimited          = "rate_limited"
+	// CodeAIUnavailable distingue «el proveedor de IA no respondió o no hay
+	// clave configurada» de una caída de la base. El cliente reintenta igual,
+	// pero el log y el frontend saben que el problema es del asistente.
+	CodeAIUnavailable = "ai_unavailable"
 )
 
 const (
@@ -56,8 +64,11 @@ type Problem struct {
 	Errors    []FieldError `json:"errors,omitempty"`
 }
 
-// WriteProblem responde un error con el formato estándar.
+// WriteProblem responde un error con el formato estándar: recibe el status,
+// el code estable, el detalle para el usuario y los errores por campo. Además
+// deja el code anotado para que AccessLog lo registre (TAL-250).
 func WriteProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string, fieldErrors ...FieldError) {
+	recordProblemCode(r.Context(), code)
 	problem := Problem{
 		Type:      "about:blank",
 		Title:     http.StatusText(status),
@@ -78,6 +89,19 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, status int, code, deta
 func WriteValidation(w http.ResponseWriter, r *http.Request, fieldErrors []FieldError) {
 	WriteProblem(w, r, http.StatusUnprocessableEntity, CodeValidationFailed,
 		"La solicitud no cumple las reglas de validación.", fieldErrors...)
+}
+
+// WriteRateLimited responde 429 rate_limited con la cabecera Retry-After en
+// segundos enteros (redondeados hacia arriba, mínimo 1). Recibe cuánto debe
+// esperar el cliente y el detalle para el usuario. Existe para que todo
+// límite de solicitudes responda igual (TAL-201).
+func WriteRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration, detail string) {
+	seconds := int64((retryAfter + time.Second - 1) / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	WriteProblem(w, r, http.StatusTooManyRequests, CodeRateLimited, detail)
 }
 
 // WriteInternal registra el error real y responde 500 con un mensaje genérico,
@@ -106,6 +130,7 @@ func IsUnavailable(err error) bool {
 	return err != nil && (errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded))
 }
 
+// errorString devuelve el texto de err para el log, o "<nil>" si no hay error.
 func errorString(err error) string {
 	if err == nil {
 		return "<nil>"

@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 # Build context: raíz del repo  (docker build -f docker/frontend/Dockerfile .)
 # Exclusiones del contexto: docker/frontend/Dockerfile.dockerignore
-FROM node:24-alpine AS builder
+# El builder corre en la arquitectura del host ($BUILDPLATFORM) y la imagen
+# final queda en la del clúster ($TARGETPLATFORM). `dist` son archivos
+# estáticos: no importa qué arquitectura los generó. Evita emular node bajo
+# qemu, que aborta en uv__io_poll (EEXIST) en kernels 6.8.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS builder
 
 WORKDIR /app
 
@@ -42,10 +46,11 @@ FROM nginxinc/nginx-unprivileged:1.29-alpine
 # envsubst al arrancar; el filtro evita tocar variables de nginx ($host, $uri).
 # Destinos por defecto: un servicio por API, como en docker/compose.microservicios.yml.
 # En Kubernetes el Deployment los apunta a los pods por dominio o a backend:8080.
-ENV NGINX_ENVSUBST_FILTER="_UPSTREAM$"     PRODUCT_UPSTREAM=product-api:8081     STORE_UPSTREAM=store-api:8082     SERVICE_UPSTREAM=service-api:8083     AUTH_UPSTREAM=auth-api:8088     FAVORITES_UPSTREAM=favorites-api:8089     CART_UPSTREAM=cart-api:8090     SEARCH_UPSTREAM=search-api:8086     COMPARISON_UPSTREAM=comparison-api:8087     REVIEW_UPSTREAM=review-api:8091     WATCHLIST_UPSTREAM=watchlist-api:8092
+ENV NGINX_ENVSUBST_FILTER="_UPSTREAM$"     PRODUCT_UPSTREAM=product-api:8081     STORE_UPSTREAM=store-api:8082     SERVICE_UPSTREAM=service-api:8083     AUTH_UPSTREAM=auth-api:8088     USER_UPSTREAM=user-api:8084     FAVORITES_UPSTREAM=favorites-api:8089     CART_UPSTREAM=cart-api:8090     SEARCH_UPSTREAM=search-api:8086     COMPARISON_UPSTREAM=comparison-api:8087     REVIEW_UPSTREAM=review-api:8091     WATCHLIST_UPSTREAM=watchlist-api:8092
 
 COPY docker/frontend/default.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/frontend/proxy.conf /etc/nginx/soloservis-proxy.conf
+COPY docker/frontend/security-headers.conf /etc/nginx/soloservis-security-headers.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
 
 EXPOSE 8080

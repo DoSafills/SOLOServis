@@ -1,6 +1,6 @@
 import type { Product, PricePoint } from "../../types";
 import { normalizePriceHistory } from "../utils/productUtils";
-import { API_URLS, fetchServiceResponse, getJson } from "./config";
+import { API_URLS, getJson, getServiceResponse } from "./config";
 
 interface ApiImage {
   url: string;
@@ -29,6 +29,10 @@ interface ApiOffer {
 interface ApiPricePoint {
   date: string;
   price: string;
+  recordedAt?: string;
+  currency?: string;
+  offerId?: number;
+  storeId?: number;
 }
 
 export interface ApiProductCategory {
@@ -84,7 +88,18 @@ const toPricePoints = (points: ApiPricePoint[] | undefined): PricePoint[] =>
   normalizePriceHistory(
     (points ?? []).flatMap((point) => {
       const price = parseAmount(point.price);
-      return price === null ? [] : [{ date: point.date, price }];
+      return price === null
+        ? []
+        : [
+            {
+              date: point.date,
+              price,
+              recordedAt: point.recordedAt,
+              currency: point.currency,
+              offerId: point.offerId,
+              storeId: point.storeId,
+            },
+          ];
     }),
   );
 
@@ -166,17 +181,18 @@ export async function getProductReviews(id: string): Promise<ApiProductReview[]>
   return getJson<ApiProductReview[]>(`${API_URLS.products}/products/${id}/reviews`, "Product API");
 }
 
+/**
+ * Obtiene un producto por su identificador.
+ * Recibe el ID del producto; devuelve el producto convertido, null si no existe
+ * y propaga un error comprensible si la solicitud falla.
+ */
 export async function getProductById(id: string): Promise<Product | null> {
-  const response = await fetchServiceResponse(
+  const response = await getServiceResponse(
     `${API_URLS.products}/products/${encodeURIComponent(id)}`,
     "Product API",
   );
 
   if (response.status === 404) return null;
-
-  if (!response.ok) {
-    throw new Error(`Product API: error HTTP ${response.status}.`);
-  }
 
   return toProduct((await response.json()) as ApiProduct);
 }

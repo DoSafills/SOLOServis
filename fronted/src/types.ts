@@ -9,6 +9,9 @@ export type Page =
       categoryContext?: string;
       productGroup?: string;
       categoryId?: number;
+      categoryIds?: number[];
+      /** Ignora los filtros guardados en la sesión al abrir la búsqueda. */
+      resetFilters?: boolean;
     }
   | {
       id: "product-detail";
@@ -56,6 +59,10 @@ export interface StoreOffer {
 export interface PricePoint {
   date: string;
   price: number;
+  recordedAt?: string;
+  currency?: string;
+  offerId?: number;
+  storeId?: number;
 }
 
 export interface Product {
@@ -122,6 +129,7 @@ export interface Service {
   benefits: string[];
   coverage: string;
   image: string;
+  serviceUrl?: string;
   priceHistory: PricePoint[];
 }
 

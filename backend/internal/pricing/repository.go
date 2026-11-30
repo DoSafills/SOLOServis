@@ -114,17 +114,34 @@ func (r *Repository) BestOffer(ctx context.Context, productID int32) (Offer, err
 	return offer, err
 }
 
+// txQuerier son las operaciones que comparten el pool y una transacción.
+type txQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // UpsertOffer registra el precio actual: crea la oferta o actualiza la que
 // tenga el mismo producto, tienda y URL normalizada (índice único de TAL-63/64).
 // Devuelve el precio anterior (nil si la oferta es nueva). El trigger de la
 // migración 010 agrega el historial solo si el precio cambió.
 func (r *Repository) UpsertOffer(ctx context.Context, w OfferWrite) (int32, bool, *string, error) {
+	return upsertOffer(ctx, r.db, w)
+}
+
+// UpsertOfferTx es UpsertOffer sobre una transacción ya abierta y no hace
+// commit: la usa Ingestion para aplicar producto y oferta en una sola
+// transacción (TAL-191). Devuelve lo mismo que UpsertOffer.
+func (r *Repository) UpsertOfferTx(ctx context.Context, tx pgx.Tx, w OfferWrite) (int32, bool, *string, error) {
+	return upsertOffer(ctx, tx, w)
+}
+
+// upsertOffer ejecuta el upsert de la oferta sobre q (pool o transacción).
+func upsertOffer(ctx context.Context, q txQuerier, w OfferWrite) (int32, bool, *string, error) {
 	var (
 		id       int32
 		inserted bool
 		previous *string
 	)
-	err := r.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		WITH previous AS (
 		    SELECT price FROM product_offer
 		    WHERE product_id = $1 AND store_id = $2
@@ -132,18 +149,21 @@ func (r *Repository) UpsertOffer(ctx context.Context, w OfferWrite) (int32, bool
 		          COALESCE(normalize_product_offer_url($11::text), '')
 		)
 		INSERT INTO product_offer (product_id, store_id, price, list_price, currency, shipping_cost,
-		                           shipping_free, available, stock, condition, product_url, last_updated)
+		                           shipping_free, available, stock, condition, product_url, store_sku, last_updated)
 		VALUES ($1, $2, $3::numeric, $4::numeric, $5, $6::numeric, $7, $8, $9, $10,
-		        normalize_product_offer_url($11::text), NOW())
+		        normalize_product_offer_url($11::text), NULLIF($12, ''), NOW())
 		ON CONFLICT (product_id, store_id, (COALESCE(normalize_product_offer_url(product_url), '')))
 		DO UPDATE SET price = EXCLUDED.price, list_price = EXCLUDED.list_price,
 		              currency = EXCLUDED.currency, shipping_cost = EXCLUDED.shipping_cost,
 		              shipping_free = EXCLUDED.shipping_free, available = EXCLUDED.available,
 		              stock = EXCLUDED.stock, condition = EXCLUDED.condition,
-		              product_url = EXCLUDED.product_url, last_updated = NOW()
+		              product_url = EXCLUDED.product_url,
+		              -- Un item sin SKU no borra el que ya estaba guardado.
+		              store_sku = COALESCE(EXCLUDED.store_sku, product_offer.store_sku),
+		              last_updated = NOW()
 		RETURNING id, (xmax = 0), (SELECT price::text FROM previous)`,
 		w.ProductID, w.StoreID, w.Price, w.ListPrice, w.Currency, w.ShippingCost, w.ShippingFree,
-		w.Available, w.Stock, w.Condition, w.ProductURL).Scan(&id, &inserted, &previous)
+		w.Available, w.Stock, w.Condition, w.ProductURL, w.StoreSKU).Scan(&id, &inserted, &previous)
 	return id, inserted, previous, err
 }
 

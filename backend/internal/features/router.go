@@ -7,10 +7,17 @@ import (
 
 	"github.com/DoSafills/SOLOServis/backend/internal/authz"
 	"github.com/DoSafills/SOLOServis/backend/internal/httpx"
+	"github.com/DoSafills/SOLOServis/backend/internal/httpx/chiroute"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// NewRouter arma el router de la API name (auth-api, cart-api, favorites-api,
+// review-api, watchlist-api o notification-api). Recibe ese nombre, el pool de
+// PostgreSQL y el origen permitido por CORS. Devuelve el router con los
+// middlewares del estándar TAL-78, GET /health y las rutas de la API; las
+// rutas inexistentes y los métodos no permitidos responden problem+json
+// (TAL-245).
 func NewRouter(name string, db *pgxpool.Pool, frontendURL string) *chi.Mux {
 	// Estándar TAL-78, en el mismo orden que las demás APIs
 	// (internal/http.useStandardMiddleware): RequestID → AccessLog → Recover.
@@ -19,8 +26,9 @@ func NewRouter(name string, db *pgxpool.Pool, frontendURL string) *chi.Mux {
 	// Crear notificaciones es interno: lo llaman pricing e ingestion con INTERNAL_API_TOKEN.
 	admin := authz.New(authz.NewPostgresSessions(db), os.Getenv("INTERNAL_API_TOKEN"), logger).RequireAdmin
 	r := chi.NewRouter()
+	chiroute.UseProblemFallbacks(r)
 	r.Use(httpx.RequestID, httpx.AccessLog(logger), httpx.Recover(logger))
-	r.Use(cors(frontendURL))
+	r.Use(httpx.NewCORS(frontendURL))
 	r.Get("/health", h.Health)
 	registerRoutes(r, name, h, admin)
 	return r
@@ -43,6 +51,10 @@ func registerRoutes(r chi.Router, name string, h *Handler, admin func(http.Handl
 		r.Post("/auth/refresh", h.Refresh)
 		r.Post("/auth/logout", h.Logout)
 		r.Get("/auth/validate", h.ValidateToken)
+		// Cambiar la contraseña y cerrar todas las sesiones actúan en nombre
+		// de un usuario: exigen sesión.
+		r.With(h.requireSession).Post("/auth/change-password", h.ChangePassword)
+		r.With(h.requireSession).Post("/auth/logout-all", h.LogoutAll)
 	case "favorites-api":
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireSession)
@@ -87,6 +99,9 @@ func registerRoutes(r chi.Router, name string, h *Handler, admin func(http.Handl
 		})
 	case "notification-api":
 		r.With(admin).Post("/notifications", h.CreateNotification)
+		// Aviso masivo a administradores; lo usa Ingestion para las alertas de
+		// extracción degradada (TAL-211). Mismo control que el alta individual.
+		r.With(admin).Post("/notifications/admins", h.CreateAdminNotification)
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireSession)
 			r.Get("/notifications", h.GetNotifications)
@@ -134,17 +149,3 @@ func registerServiceComparisonRoutes(r chi.Router, h *Handler) {
 	})
 }
 
-func cors(frontendURL string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", frontendURL)
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}

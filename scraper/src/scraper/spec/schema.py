@@ -15,6 +15,9 @@ from typing import Any
 
 from scraper.errors import SpecError
 from scraper.models import (
+    TARGET_PRODUCT,
+    TARGET_SERVICE,
+    TARGETS,
     CrawlRules,
     DetailSpec,
     DetectRule,
@@ -23,11 +26,12 @@ from scraper.models import (
     MatchRules,
     Pagination,
     StoreSpec,
+    Supplement,
     ValueSpec,
 )
 
-SPEC_SCHEMA_VERSION = "1.1"
-SUPPORTED_SPEC_VERSIONS = frozenset({"1.0", "1.1"})
+SPEC_SCHEMA_VERSION = "1.2"
+SUPPORTED_SPEC_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
 
 FIELD_TYPES = frozenset({"string", "money", "integer", "boolean", "url", "slug"})
 MODES = frozenset({"text", "attr", "html", "list"})
@@ -79,15 +83,58 @@ OFFER_FIELDS = frozenset(
 REQUIRED_BY_CONTRACT = ("product.name", "offer.price")
 REQUIRED_PATH = "product.categorySlug"
 
+#: Contrato de un servicio (issue #191). ``service.attributes.<key>`` se trata
+#: aparte, igual que el de producto.
+SERVICE_FIELDS = frozenset(
+    {
+        "service.name",
+        "service.categorySlug",
+        "service.description",
+        "service.imageUrl",
+    }
+)
+SERVICE_OFFER_FIELDS = frozenset(
+    {
+        "offer.price",
+        "offer.currency",
+        "offer.billingPeriod",
+        "offer.installationCost",
+        "offer.contractPeriod",
+        "offer.available",
+        "offer.coverageSummary",
+        "offer.additionalCosts",
+    }
+)
+SERVICE_REQUIRED_BY_CONTRACT = ("service.name", "offer.price")
+SERVICE_REQUIRED_PATH = "service.categorySlug"
+SERVICE_ATTRIBUTE_PREFIX = "service.attributes."
+
 _TOP_KEYS = frozenset(
-    {"schemaVersion", "store", "match", "listing", "item", "rules", "crawl", "detail"}
+    {
+        "schemaVersion",
+        "store",
+        "match",
+        "listing",
+        "item",
+        "rules",
+        "crawl",
+        "detail",
+        "target",
+        "provider",
+    }
 )
 _STORE_KEYS = frozenset({"slug", "name", "baseUrl", "storeId"})
+_PROVIDER_KEYS = frozenset({"slug", "name"})
 _MATCH_KEYS = frozenset({"hosts", "pathPrefixes", "detect"})
 _DETECT_KEYS = frozenset({"selector", "minMatches"})
 _LISTING_KEYS = frozenset({"url", "root", "pagination", "allowEmpty"})
 _PAGINATION_KEYS = frozenset({"mode", "selector", "template", "maxPages"})
-_ITEM_KEYS = frozenset({"externalId", "externalUrl", "fields"})
+_ITEM_KEYS = frozenset({"externalId", "externalUrl", "fields", "supplements"})
+_SUPPLEMENT_KEYS = frozenset({"from", "matchBy", "valuePath"})
+#: Structured-data sources a supplement may read. Only JSON-LD for now: it is
+#: the one format storefronts publish next to the markup this scraper reads.
+SUPPLEMENT_SOURCES = frozenset({"jsonld"})
+_VALUE_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)*$")
 _VALUE_KEYS = frozenset(
     {"selector", "mode", "attribute", "transform", "regex", "value", "template"}
 )
@@ -125,10 +172,12 @@ MAX_CRAWL_DEPTH = 10
 
 
 def _fail(path: str, where: str, message: str) -> SpecError:
+    """Build a ``SpecError`` that names the spec path and the offending key."""
     return SpecError(path, f"{where}: {message}")
 
 
 def _object(path: str, where: str, raw: Any, allowed: frozenset[str]) -> dict[str, Any]:
+    """Check that ``raw`` is a JSON object and reject keys the schema does not know."""
     if not isinstance(raw, dict):
         raise _fail(path, where, "must be a JSON object")
     unknown = set(raw) - allowed
@@ -147,6 +196,7 @@ def _string(
     pattern: re.Pattern[str] | None = None,
     choices: frozenset[str] | None = None,
 ) -> str | None:
+    """Read a string, trimmed and optional or required, with an optional pattern and choices."""
     if value is None:
         if required:
             raise _fail(path, where, "is required")
@@ -164,6 +214,7 @@ def _string(
 
 
 def _bool(path: str, where: str, value: Any, default: bool = False) -> bool:
+    """Read a boolean, falling back to ``default`` when the key is absent."""
     if value is None:
         return default
     if not isinstance(value, bool):
@@ -172,6 +223,7 @@ def _bool(path: str, where: str, value: Any, default: bool = False) -> bool:
 
 
 def _int(path: str, where: str, value: Any, *, minimum: int = 1) -> int:
+    """Read an integer with a minimum; a boolean is rejected on purpose."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise _fail(path, where, "must be an integer")
     if value < minimum:
@@ -180,6 +232,7 @@ def _int(path: str, where: str, value: Any, *, minimum: int = 1) -> int:
 
 
 def _string_list(path: str, where: str, value: Any) -> tuple[str, ...]:
+    """Read a non-empty array of non-empty strings and return it as a tuple."""
     if not isinstance(value, list) or not value:
         raise _fail(path, where, "must be a non-empty array of strings")
     result: list[str] = []
@@ -192,6 +245,7 @@ def _string_list(path: str, where: str, value: Any) -> tuple[str, ...]:
 def _value_spec(
     path: str, where: str, raw: Any, *, allow_value: bool, allow_template: bool = True
 ) -> ValueSpec:
+    """Parse a ``ValueSpec`` and enforce that it declares exactly one source."""
     obj = _object(path, where, raw, _VALUE_KEYS)
     selector = _string(path, f"{where}.selector", obj.get("selector"), required=False)
     has_value = "value" in obj
@@ -245,10 +299,12 @@ _PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 
 
 def _template_placeholders(template: str) -> set[str]:
+    """Return the ``{placeholder}`` names used by a template."""
     return set(_PLACEHOLDER_RE.findall(template))
 
 
 def _check_template(path: str, where: str, template: str, known: set[str]) -> None:
+    """Reject a template that references a value not readable at that point."""
     for placeholder in _template_placeholders(template):
         if placeholder not in known:
             raise _fail(
@@ -259,9 +315,32 @@ def _check_template(path: str, where: str, template: str, known: set[str]) -> No
             )
 
 
-def _field_path(path: str, where: str, raw: Any) -> str:
+def _field_path(path: str, where: str, raw: Any, target: str = TARGET_PRODUCT) -> str:
+    """Validate a contract path for the spec target (product or service)."""
     name = _string(path, where, raw)
     assert name is not None
+    if target == TARGET_SERVICE:
+        if name in SERVICE_FIELDS or name in SERVICE_OFFER_FIELDS:
+            return name
+        if name.startswith(SERVICE_ATTRIBUTE_PREFIX):
+            attr_key = name[len(SERVICE_ATTRIBUTE_PREFIX) :]
+            if not _ATTR_KEY_RE.match(attr_key):
+                raise _fail(
+                    path,
+                    where,
+                    f"{attr_key!r} is not a valid attribute key (lowercase, digits, underscore)",
+                )
+            return name
+        known = (
+            ", ".join(sorted(SERVICE_FIELDS | SERVICE_OFFER_FIELDS))
+            + ", service.attributes.<key>"
+        )
+        raise _fail(
+            path,
+            where,
+            f"unknown field {name!r} for a service spec; expected one of: {known}",
+        )
+
     if name in PRODUCT_FIELDS or name in OFFER_FIELDS:
         return name
     prefix = "product.attributes."
@@ -279,6 +358,7 @@ def _field_path(path: str, where: str, raw: Any) -> str:
 
 
 def _field_spec(path: str, where: str, raw: Any) -> FieldSpec:
+    """Parse one field: type, source, required flag, default and currency."""
     obj = _object(path, where, raw, _FIELD_KEYS)
     field_type = _string(path, f"{where}.type", obj.get("type"), choices=FIELD_TYPES)
     assert field_type is not None
@@ -324,6 +404,7 @@ def _prefix_list(path: str, where: str, value: Any) -> tuple[str, ...]:
 
 
 def _detect_rule(path: str, where: str, raw: Any) -> DetectRule | None:
+    """Parse ``match.detect`` as a selector or a ``{selector, minMatches}`` rule."""
     if raw is None:
         return None
     if isinstance(raw, str):
@@ -340,6 +421,7 @@ def _detect_rule(path: str, where: str, raw: Any) -> DetectRule | None:
 
 
 def _crawl_rules(path: str, raw: Any) -> CrawlRules:
+    """Parse ``crawl``: which links to follow, how deep and how many pages."""
     obj = _object(path, "spec.crawl", raw, _CRAWL_KEYS)
     link_selector = _string(
         path, "spec.crawl.linkSelector", obj.get("linkSelector"), required=False
@@ -380,7 +462,70 @@ def _crawl_rules(path: str, raw: Any) -> CrawlRules:
     )
 
 
-def _detail_spec(path: str, raw: Any) -> DetailSpec:
+def _supplements(
+    path: str, raw: Any, field_paths: set[str], spec_target: str = TARGET_PRODUCT
+) -> tuple[Supplement, ...]:
+    """Parse ``item.supplements``: extra sources for values the card omits.
+
+    Each key is ``externalUrl`` or a declared field path, and each value says
+    where to read it (``from: jsonld``), how to join it to a card (``matchBy``,
+    a selector or attribute that yields the product id) and which dotted path
+    of the structured-data entry holds the value (``valuePath``).
+
+    Returns the supplements in declaration order, or an empty tuple when the
+    block is absent. Raises :class:`SpecError` on unknown keys, an unsupported
+    source, a path that is not a declared field, a duplicated target or a
+    malformed value path.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict) or not raw:
+        raise _fail(path, "spec.item.supplements", "must be a non-empty object")
+
+    supplements: list[Supplement] = []
+    seen: set[str] = set()
+    for target, supplement_raw in raw.items():
+        where = f"spec.item.supplements.{target}"
+        resolved = (
+            "externalUrl"
+            if target == "externalUrl"
+            else _field_path(path, where, target, spec_target)
+        )
+        if resolved != "externalUrl" and resolved not in field_paths:
+            raise _fail(
+                path,
+                where,
+                f"targets {resolved!r}, which is not a declared field of item.fields",
+            )
+        if resolved in seen:
+            raise _fail(path, where, "declared twice")
+        seen.add(resolved)
+
+        obj = _object(path, where, supplement_raw, _SUPPLEMENT_KEYS)
+        # Sólo existe una fuente por ahora; el validador la exige y la limita.
+        _string(path, f"{where}.from", obj.get("from"), choices=SUPPLEMENT_SOURCES)
+        match_by = _value_spec(
+            path,
+            f"{where}.matchBy",
+            obj.get("matchBy"),
+            allow_value=False,
+            allow_template=False,
+        )
+        value_path = _string(
+            path,
+            f"{where}.valuePath",
+            obj.get("valuePath"),
+            pattern=_VALUE_PATH_RE,
+        )
+        assert value_path is not None
+        supplements.append(
+            Supplement(path=resolved, match_by=match_by, value_path=value_path)
+        )
+    return tuple(supplements)
+
+
+def _detail_spec(path: str, raw: Any, spec_target: str = TARGET_PRODUCT) -> DetailSpec:
+    """Parse ``detail``: root, page detection, external id and enrichable fields."""
     obj = _object(path, "spec.detail", raw, _DETAIL_KEYS)
     root = _string(path, "spec.detail.root", obj.get("root"), required=False)
     detect = _string(path, "spec.detail.detect", obj.get("detect"), required=False)
@@ -401,7 +546,9 @@ def _detail_spec(path: str, raw: Any) -> DetailSpec:
     fields: list[FieldSpec] = []
     seen: set[str] = set()
     for field_path, field_raw in fields_raw.items():
-        resolved = _field_path(path, f"spec.detail.fields.{field_path}", field_path)
+        resolved = _field_path(
+            path, f"spec.detail.fields.{field_path}", field_path, spec_target
+        )
         if resolved in seen:
             raise _fail(path, f"spec.detail.fields.{resolved}", "declared twice")
         seen.add(resolved)
@@ -458,6 +605,40 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
                 f"requires schemaVersion {SPEC_SCHEMA_VERSION!r}",
             )
 
+    target_type = (
+        _string(
+            label,
+            "spec.target",
+            top.get("target"),
+            required=False,
+            choices=TARGETS,
+        )
+        or TARGET_PRODUCT
+    )
+    provider_raw = top.get("provider")
+    provider_slug = ""
+    provider_name = ""
+    if target_type == TARGET_SERVICE:
+        provider_obj = _object(label, "spec.provider", provider_raw, _PROVIDER_KEYS)
+        provider_slug = _string(
+            label, "spec.provider.slug", provider_obj.get("slug"), pattern=_SLUG_RE
+        )
+        assert provider_slug is not None
+        provider_name = _string(label, "spec.provider.name", provider_obj.get("name"))
+        assert provider_name is not None
+    elif provider_raw is not None:
+        raise _fail(label, "spec.provider", "is only valid when 'target' is 'service'")
+    if (
+        top.get("target") is not None
+        or provider_raw is not None
+        or target_type != TARGET_PRODUCT
+    ) and schema_version != SPEC_SCHEMA_VERSION:
+        raise _fail(
+            label,
+            "spec.target",
+            f"'target' and 'provider' require schemaVersion {SPEC_SCHEMA_VERSION!r}",
+        )
+
     store = _object(label, "spec.store", top.get("store"), _STORE_KEYS)
     slug = _string(label, "spec.store.slug", store.get("slug"), pattern=_SLUG_RE)
     assert slug is not None
@@ -466,7 +647,10 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
     assert base_url is not None
     if not base_url.startswith(("http://", "https://")):
         raise _fail(label, "spec.store.baseUrl", "must start with http:// or https://")
-    store_id = _int(label, "spec.store.storeId", store.get("storeId"), minimum=1)
+    if target_type == TARGET_SERVICE and store.get("storeId") is None:
+        store_id = 0
+    else:
+        store_id = _int(label, "spec.store.storeId", store.get("storeId"), minimum=1)
 
     match = _object(label, "spec.match", top.get("match"), _MATCH_KEYS)
     hosts = _string_list(label, "spec.match.hosts", match.get("hosts"))
@@ -553,9 +737,6 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
         if item_raw.get("externalId") is not None
         else None
     )
-    external_url = _value_spec(
-        label, "spec.item.externalUrl", item_raw.get("externalUrl"), allow_value=False
-    )
 
     fields_raw = item_raw.get("fields")
     if not isinstance(fields_raw, dict) or not fields_raw:
@@ -563,39 +744,77 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
     fields: list[FieldSpec] = []
     seen: set[str] = set()
     for field_path, field_raw in fields_raw.items():
-        resolved = _field_path(label, f"spec.item.fields.{field_path}", field_path)
+        resolved = _field_path(
+            label, f"spec.item.fields.{field_path}", field_path, target_type
+        )
         if resolved in seen:
             raise _fail(label, f"spec.item.fields.{resolved}", "declared twice")
         seen.add(resolved)
         fields.append(_field_spec(label, resolved, field_raw))
 
-    for required_path in REQUIRED_BY_CONTRACT:
-        spec = next((f for f in fields if f.path == required_path), None)
+    required_by_contract = (
+        SERVICE_REQUIRED_BY_CONTRACT
+        if target_type == TARGET_SERVICE
+        else REQUIRED_BY_CONTRACT
+    )
+    required_path = (
+        SERVICE_REQUIRED_PATH if target_type == TARGET_SERVICE else REQUIRED_PATH
+    )
+    for required_field in required_by_contract:
+        spec = next((f for f in fields if f.path == required_field), None)
         if spec is None:
             raise _fail(
                 label,
                 "spec.item.fields",
-                f"{required_path} is required by the ingestion contract",
+                f"{required_field} is required by the ingestion contract",
             )
         if not spec.required:
             raise _fail(
                 label,
-                f"spec.item.fields.{required_path}",
+                f"spec.item.fields.{required_field}",
                 "must set 'required': true (the contract cannot send an empty value)",
             )
-    if not any(f.path == REQUIRED_PATH for f in fields):
+    if not any(f.path == required_path for f in fields):
         raise _fail(
             label,
             "spec.item.fields",
-            f"{REQUIRED_PATH} is required by the ingestion contract",
+            f"{required_path} is required by the ingestion contract",
         )
+
+    supplements = _supplements(
+        label,
+        item_raw.get("supplements"),
+        {field.path for field in fields},
+        target_type,
+    )
+    # ``externalUrl`` has exactly one source: the card/template or a supplement.
+    # Allowing both would leave a fallback nobody reads and hide a broken spec.
+    external_url_raw = item_raw.get("externalUrl")
+    supplied_url = any(item.path == "externalUrl" for item in supplements)
+    if external_url_raw is None and not supplied_url:
+        raise _fail(
+            label,
+            "spec.item.externalUrl",
+            "is required unless a supplement targets 'externalUrl'",
+        )
+    if external_url_raw is not None and supplied_url:
+        raise _fail(
+            label,
+            "spec.item.supplements.externalUrl",
+            "declare either 'item.externalUrl' or this supplement, not both",
+        )
+    external_url = (
+        _value_spec(label, "spec.item.externalUrl", external_url_raw, allow_value=False)
+        if external_url_raw is not None
+        else None
+    )
 
     # Templates may only reference values that already exist at extraction
     # time: ``externalId`` and the other fields. A typo would otherwise fail
     # on the first live page instead of at ``scraper validate``.
     known_placeholders = {"externalId"} | {field.path for field in fields}
     template_paths = {field.path for field in fields if field.source.template}
-    if external_url.template:
+    if external_url is not None and external_url.template:
         _check_template(
             label,
             "spec.item.externalUrl",
@@ -641,7 +860,11 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
         missing = tuple(missing_list)
 
     crawl = _crawl_rules(label, top["crawl"]) if top.get("crawl") is not None else None
-    detail = _detail_spec(label, top["detail"]) if top.get("detail") is not None else None
+    detail = (
+        _detail_spec(label, top["detail"], target_type)
+        if top.get("detail") is not None
+        else None
+    )
     if crawl is not None and crawl.link_selector is None and detail is None:
         raise _fail(
             label,
@@ -675,10 +898,14 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
         external_id=external_id,
         external_url=external_url,
         fields=tuple(fields),
+        supplements=supplements,
         dedupe_by=dedupe_by,
         reject_if_missing=missing,
         crawl=crawl,
         detail=detail,
+        target_type=target_type,
+        provider_slug=provider_slug,
+        provider_name=provider_name,
         digest=digest,
         path=Path(path),
     )

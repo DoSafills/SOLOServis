@@ -7,7 +7,7 @@ import type {
   StoreProduct,
 } from "../../types";
 import { parseAmount, toProduct, type ApiProduct } from "./products";
-import { API_URLS, fetchServiceResponse, getServiceJson, getServiceResponse } from "./config";
+import { API_URLS, getServiceJson, getServiceResponse } from "./config";
 
 interface ApiStore {
   id: string;
@@ -136,6 +136,11 @@ export async function getProducts(categoryId?: number): Promise<Product[]> {
   return products.map(toProduct);
 }
 
+/**
+ * Carga todas las páginas del catálogo de productos.
+ * No recibe parámetros; devuelve el catálogo completo y lanza un error
+ * comprensible si el total o alguna página no tienen el formato esperado.
+ */
 export async function getAllProducts(): Promise<Product[]> {
   const limit = 100;
   const firstQuery = new URLSearchParams({ limit: String(limit), offset: "0" });
@@ -146,12 +151,12 @@ export async function getAllProducts(): Promise<Product[]> {
   const totalHeader = firstResponse.headers.get("X-Total-Count");
   const total = Number(totalHeader);
   if (totalHeader === null || !Number.isSafeInteger(total) || total < 0) {
-    throw new Error("Product API: el total de productos devuelto no es válido.");
+    throw new Error("El total de productos devuelto no es válido.");
   }
 
   const firstPage: unknown = await firstResponse.json();
   if (!Array.isArray(firstPage)) {
-    throw new Error("Product API: la respuesta de productos no tiene un formato válido.");
+    throw new Error("La respuesta de productos no tiene un formato válido.");
   }
   const pages = [firstPage as ApiProduct[]];
   const offsets = Array.from(
@@ -167,7 +172,7 @@ export async function getAllProducts(): Promise<Product[]> {
       );
       const items: unknown = await response.json();
       if (!Array.isArray(items)) {
-        throw new Error("Product API: la respuesta de productos no tiene un formato válido.");
+        throw new Error("La respuesta de productos no tiene un formato válido.");
       }
       return items as ApiProduct[];
     }),
@@ -176,23 +181,24 @@ export async function getAllProducts(): Promise<Product[]> {
 
   const allProducts = pages.flat();
   if (allProducts.length !== total) {
-    throw new Error("Product API: no se pudieron cargar todos los productos del catálogo.");
+    throw new Error("No se pudieron cargar todos los productos del catálogo.");
   }
   return allProducts.map(toProduct);
 }
 
+/**
+ * Obtiene un producto por su identificador.
+ * Recibe el ID del producto; devuelve el producto convertido, null si no existe
+ * y propaga un error comprensible si la solicitud falla.
+ */
 export async function getProductById(id: string): Promise<Product | null> {
-  const response = await fetchServiceResponse(
+  const response = await getServiceResponse(
     `${API_URLS.products}/products/${encodeURIComponent(id)}`,
     "Product API",
   );
 
   if (response.status === 404) {
     return null;
-  }
-
-  if (!response.ok) {
-    throw new Error(`Product API: error HTTP ${response.status} al obtener el producto.`);
   }
 
   return toProduct((await response.json()) as ApiProduct);
@@ -210,18 +216,19 @@ export async function getServices(params?: { category?: string }): Promise<Servi
   );
 }
 
+/**
+ * Obtiene un servicio por su identificador.
+ * Recibe el ID del servicio; devuelve el servicio, null si no existe y propaga
+ * un error comprensible si la solicitud falla.
+ */
 export async function getServiceById(id: string): Promise<Service | null> {
-  const response = await fetchServiceResponse(
+  const response = await getServiceResponse(
     `${API_URLS.services}/services/${encodeURIComponent(id)}`,
     "Service API",
   );
 
   if (response.status === 404) {
     return null;
-  }
-
-  if (!response.ok) {
-    throw new Error(`Service API: error HTTP ${response.status} al obtener el servicio.`);
   }
 
   return response.json() as Promise<Service>;
@@ -232,18 +239,19 @@ export async function getStores(): Promise<Store[]> {
   return stores.map(toStore);
 }
 
+/**
+ * Obtiene una tienda por su identificador.
+ * Recibe el ID de la tienda; devuelve su detalle, null si no existe y propaga
+ * un error comprensible si la solicitud falla.
+ */
 export async function getStoreById(id: string): Promise<StoreDetail | null> {
-  const response = await fetchServiceResponse(
+  const response = await getServiceResponse(
     `${API_URLS.stores}/stores/${encodeURIComponent(id)}`,
     "Store API",
   );
 
   if (response.status === 404) {
     return null;
-  }
-
-  if (!response.ok) {
-    throw new Error(`Store API: error HTTP ${response.status} al obtener la tienda.`);
   }
 
   return toStoreDetail((await response.json()) as ApiStoreDetail);

@@ -54,6 +54,24 @@ func (ns NullUserRole) Value() (driver.Value, error) {
 	return string(ns.UserRole), nil
 }
 
+// Auditoría del asistente de comparación: pregunta, respuesta, proveedor, tokens y latencia.
+type AiComparisonQuery struct {
+	ID           int64              `json:"id"`
+	UserID       pgtype.Int4        `json:"user_id"`
+	ProductIds   []pgtype.UUID      `json:"product_ids"`
+	Question     string             `json:"question"`
+	Answer       pgtype.Text        `json:"answer"`
+	Provider     pgtype.Text        `json:"provider"`
+	Model        pgtype.Text        `json:"model"`
+	PromptTokens pgtype.Int4        `json:"prompt_tokens"`
+	OutputTokens pgtype.Int4        `json:"output_tokens"`
+	LatencyMs    pgtype.Int4        `json:"latency_ms"`
+	Cached       bool               `json:"cached"`
+	Success      bool               `json:"success"`
+	ErrorMessage pgtype.Text        `json:"error_message"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
 type AiQueryProcess struct {
 	ID             int32            `json:"id"`
 	SearchQueryID  int32            `json:"search_query_id"`
@@ -87,6 +105,42 @@ type CartItem struct {
 	ServiceOfferID    pgtype.Int4      `json:"service_offer_id"`
 }
 
+type Category struct {
+	ID                      int32              `json:"id"`
+	Slug                    string             `json:"slug"`
+	Name                    string             `json:"name"`
+	ItemType                string             `json:"item_type"`
+	Description             pgtype.Text        `json:"description"`
+	Active                  bool               `json:"active"`
+	LegacyProductCategoryID pgtype.Int4        `json:"legacy_product_category_id"`
+	LegacyServiceCategoryID pgtype.Int4        `json:"legacy_service_category_id"`
+	CreatedAt               pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
+}
+
+type CategoryArtwork struct {
+	ArtworkKey string             `json:"artwork_key"`
+	SvgContent string             `json:"svg_content"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+type CategoryAttribute struct {
+	ID            int32          `json:"id"`
+	CategoryID    int32          `json:"category_id"`
+	Key           string         `json:"key"`
+	Label         string         `json:"label"`
+	DataType      string         `json:"data_type"`
+	Unit          pgtype.Text    `json:"unit"`
+	Required      bool           `json:"required"`
+	Comparable    bool           `json:"comparable"`
+	Filterable    bool           `json:"filterable"`
+	MinValue      pgtype.Numeric `json:"min_value"`
+	MaxValue      pgtype.Numeric `json:"max_value"`
+	MaxLength     pgtype.Int4    `json:"max_length"`
+	AllowedValues []string       `json:"allowed_values"`
+	DisplayOrder  int32          `json:"display_order"`
+}
+
 type DataSource struct {
 	ID         int32            `json:"id"`
 	Name       string           `json:"name"`
@@ -95,6 +149,7 @@ type DataSource struct {
 	Active     bool             `json:"active"`
 	CreatedAt  pgtype.Timestamp `json:"created_at"`
 	UpdatedAt  pgtype.Timestamp `json:"updated_at"`
+	StoreID    pgtype.Int4      `json:"store_id"`
 }
 
 type IngestionRun struct {
@@ -139,6 +194,16 @@ type Product struct {
 	Active      bool             `json:"active"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+	CategoryRef pgtype.Int4      `json:"category_ref"`
+	SearchText  pgtype.Text      `json:"search_text"`
+}
+
+type ProductAttributeValue struct {
+	ProductID    int32          `json:"product_id"`
+	CategoryID   int32          `json:"category_id"`
+	AttributeID  int32          `json:"attribute_id"`
+	Value        string         `json:"value"`
+	ValueNumeric pgtype.Numeric `json:"value_numeric"`
 }
 
 type ProductCategory struct {
@@ -149,6 +214,8 @@ type ProductCategory struct {
 	Active           bool             `json:"active"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
+	Slug             pgtype.Text      `json:"slug"`
+	Level            pgtype.Int2      `json:"level"`
 }
 
 type ProductCategorySpecification struct {
@@ -189,19 +256,22 @@ type ProductImage struct {
 }
 
 type ProductOffer struct {
-	ID           int32              `json:"id"`
-	ProductID    int32              `json:"product_id"`
-	StoreID      int32              `json:"store_id"`
-	Price        pgtype.Numeric     `json:"price"`
-	ListPrice    pgtype.Numeric     `json:"list_price"`
-	Currency     string             `json:"currency"`
-	ShippingCost pgtype.Numeric     `json:"shipping_cost"`
-	ShippingFree bool               `json:"shipping_free"`
-	Available    bool               `json:"available"`
-	Stock        pgtype.Int4        `json:"stock"`
-	Condition    string             `json:"condition"`
-	ProductUrl   pgtype.Text        `json:"product_url"`
-	LastUpdated  pgtype.Timestamptz `json:"last_updated"`
+	ID           int32          `json:"id"`
+	ProductID    int32          `json:"product_id"`
+	StoreID      int32          `json:"store_id"`
+	Price        pgtype.Numeric `json:"price"`
+	ListPrice    pgtype.Numeric `json:"list_price"`
+	Currency     string         `json:"currency"`
+	ShippingCost pgtype.Numeric `json:"shipping_cost"`
+	ShippingFree bool           `json:"shipping_free"`
+	Available    bool           `json:"available"`
+	Stock        pgtype.Int4    `json:"stock"`
+	Condition    string         `json:"condition"`
+	ProductUrl   pgtype.Text    `json:"product_url"`
+	// StoreSku: SKU que la tienda publica en esta oferta (migracion 051,
+	// TAL-255). product.sku es UNIQUE y no puede guardar el de dos tiendas.
+	StoreSku    pgtype.Text        `json:"store_sku"`
+	LastUpdated pgtype.Timestamptz `json:"last_updated"`
 }
 
 type ProductPriceHistory struct {
@@ -237,15 +307,19 @@ type ProductSpecificationValue struct {
 	Value           string `json:"value"`
 }
 
+// Interés de un usuario en un producto. Una fila por (user_id, product_id), compartida por favorites y watchlist; ninguna borra filas.
 type ProductUserInterest struct {
-	ID              int32            `json:"id"`
-	UserID          int32            `json:"user_id"`
-	ProductID       int32            `json:"product_id"`
-	TargetPrice     pgtype.Numeric   `json:"target_price"`
-	NotifyPriceDrop bool             `json:"notify_price_drop"`
-	IsFavorite      bool             `json:"is_favorite"`
-	CreatedAt       pgtype.Timestamp `json:"created_at"`
-	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	ID        int32 `json:"id"`
+	UserID    int32 `json:"user_id"`
+	ProductID int32 `json:"product_id"`
+	// Dueña: watchlist-api (comercial). Precio objetivo; pricing e ingestion lo leen para avisar price_drop.
+	TargetPrice pgtype.Numeric `json:"target_price"`
+	// Dueña: watchlist-api (comercial). TRUE = el producto está en la watchlist.
+	NotifyPriceDrop bool `json:"notify_price_drop"`
+	// Dueña: favorites-api (comercial). Escribe /favorites/{productId}.
+	IsFavorite bool             `json:"is_favorite"`
+	CreatedAt  pgtype.Timestamp `json:"created_at"`
+	UpdatedAt  pgtype.Timestamp `json:"updated_at"`
 }
 
 type Provider struct {
@@ -259,6 +333,7 @@ type Provider struct {
 	Active            bool             `json:"active"`
 	CreatedAt         pgtype.Timestamp `json:"created_at"`
 	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+	Slug              string           `json:"slug"`
 }
 
 type ProviderLocation struct {
@@ -291,6 +366,8 @@ type ScrapeRun struct {
 	RecordsFailed    pgtype.Int4      `json:"records_failed"`
 	Status           string           `json:"status"`
 	ErrorMessage     pgtype.Text      `json:"error_message"`
+	SpecHash         pgtype.Text      `json:"spec_hash"`
+	Fingerprint      []byte           `json:"fingerprint"`
 }
 
 type ScrapedDatum struct {
@@ -341,6 +418,15 @@ type Service struct {
 	Active      bool             `json:"active"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+	CategoryRef pgtype.Int4      `json:"category_ref"`
+}
+
+type ServiceAttributeValue struct {
+	ServiceID    int32          `json:"service_id"`
+	CategoryID   int32          `json:"category_id"`
+	AttributeID  int32          `json:"attribute_id"`
+	Value        string         `json:"value"`
+	ValueNumeric pgtype.Numeric `json:"value_numeric"`
 }
 
 type ServiceCategory struct {
@@ -396,6 +482,7 @@ type ServiceOffer struct {
 	AdditionalCostsSummary pgtype.Text      `json:"additional_costs_summary"`
 	ServiceUrl             pgtype.Text      `json:"service_url"`
 	LastUpdated            pgtype.Timestamp `json:"last_updated"`
+	ExternalID             pgtype.Text      `json:"external_id"`
 }
 
 type ServicePriceHistory struct {
@@ -468,6 +555,19 @@ type ServiceUserInterest struct {
 	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
 }
 
+type SourceChangeEvent struct {
+	ID                  int32            `json:"id"`
+	StoreID             int32            `json:"store_id"`
+	RunID               int32            `json:"run_id"`
+	Tipo                string           `json:"tipo"`
+	Detalle             pgtype.Text      `json:"detalle"`
+	Fingerprint         []byte           `json:"fingerprint"`
+	PreviousFingerprint []byte           `json:"previous_fingerprint"`
+	Verdict             string           `json:"verdict"`
+	Reasons             []byte           `json:"reasons"`
+	CreatedAt           pgtype.Timestamp `json:"created_at"`
+}
+
 type Store struct {
 	ID                  int32            `json:"id"`
 	Name                string           `json:"name"`
@@ -502,6 +602,43 @@ type StoreReview struct {
 	UpdatedAt pgtype.Timestamp `json:"updated_at"`
 }
 
+type Tal036CategoryMap struct {
+	NodeID     int32 `json:"node_id"`
+	AncestorID int32 `json:"ancestor_id"`
+}
+
+type Tal231FinalCategoryPlan struct {
+	ID               int32       `json:"id"`
+	Name             string      `json:"name"`
+	ParentCategoryID pgtype.Int4 `json:"parent_category_id"`
+}
+
+type Tal231NbCategoryMatch struct {
+	Role       string `json:"role"`
+	CategoryID int32  `json:"category_id"`
+}
+
+type Tal231NbDef struct {
+	SourceSpecificationID int32 `json:"source_specification_id"`
+	TargetSpecificationID int32 `json:"target_specification_id"`
+}
+
+type Tal231NbMap struct {
+	SourceName string      `json:"source_name"`
+	TargetName string      `json:"target_name"`
+	DataType   string      `json:"data_type"`
+	SourceUnit pgtype.Text `json:"source_unit"`
+	TargetUnit pgtype.Text `json:"target_unit"`
+}
+
+type Tal231NbUnifiedMatch struct {
+	ID int32 `json:"id"`
+}
+
+type Tal231RetiredCategory struct {
+	ID int32 `json:"id"`
+}
+
 type TechnicalCategorySeed struct {
 	ServiceName  string `json:"service_name"`
 	CategoryName string `json:"category_name"`
@@ -531,6 +668,8 @@ type UserAccount struct {
 	CreatedAt     pgtype.Timestamp `json:"created_at"`
 	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 	EmailVerified bool             `json:"email_verified"`
+	AvatarData    []byte           `json:"avatar_data"`
+	AvatarMime    pgtype.Text      `json:"avatar_mime"`
 }
 
 type UserSession struct {

@@ -47,7 +47,10 @@ scraper/
 ├── stores/
 │   ├── falabella-cl/spec.json
 │   ├── ripley-cl/spec.json
-│   └── mercadolibre-cl/spec.json
+│   ├── mercadolibre-cl/spec.json
+│   ├── entel-cl/spec.json       # servicio (issue #191)
+│   ├── movistar-cl/spec.json    # servicio
+│   └── gtd-cl/spec.json         # servicio
 ├── src/scraper/
 │   ├── config.py          # Settings from the environment
 │   ├── errors.py          # exception hierarchy
@@ -175,7 +178,7 @@ one used by the pipeline tests.
 | Store | Listing | Access | Notes |
 | --- | --- | --- | --- |
 | `ripley-cl` | `https://simple.ripley.cl/search/refrigerador` | Works | `storeId = 4`. One listing page returns ~57 items |
-| `falabella-cl` | `https://www.falabella.com/falabella-cl` | Works | `storeId = 1`. `href` is injected by JavaScript, so the spec builds the product URL from `externalId` |
+| `falabella-cl` | `https://www.falabella.com/falabella-cl` | Works | `storeId = 1`. `href` is injected by JavaScript and most cards ship an image skeleton: the spec reads the URL and the image from the page JSON-LD (§4.9) |
 | `mercadolibre-cl` | `https://www.mercadolibre.cl` | **Blocked** | `storeId = 6`. Redirects automated traffic to `/gz/account-verification`; its runs fail without affecting the other stores |
 
 A real run is the acceptance test:
@@ -231,11 +234,14 @@ a load error, never a silently ignored selector.
 
 | Key | Required | Rule |
 | --- | --- | --- |
-| `schemaVersion` | yes | `"1.0"` or `"1.1"`. New blocks require `"1.1"`. |
+| `schemaVersion` | yes | `"1.0"`, `"1.1"` or `"1.2"`. `target`/`provider` and the service contract require `"1.2"`. |
+| `target` | no | `"product"` (default) or `"service"`; elige las rutas de campos permitidas. |
 | `store.slug` | yes | `^[a-z0-9][a-z0-9-]{0,63}$`, unique. |
 | `store.name` | yes | Human label, also `DATA_SOURCE.name`. |
 | `store.baseUrl` | yes | Absolute `http(s)` origin. |
-| `store.storeId` | yes | `>= 1`, must match `DATA_SOURCE.store_id`. |
+| `store.storeId` | product only | `>= 1`, must match `DATA_SOURCE.store_id`. Un spec de servicio no lleva tienda. |
+| `provider.slug` | service only | `^[a-z0-9][a-z0-9-]{0,63}$`; identidad en `provider.slug` de la Ingestion API. |
+| `provider.name` | service only | Human label, ≤ 150. |
 | `match.hosts` | yes | Non-empty hostnames, lowercase. |
 | `match.pathPrefixes` | no | Paths starting with `/`; empty means the whole host. |
 | `match.detect` | no | Selector (or `{selector, minMatches}`) that proves the page belongs to the store. Requires `"1.1"`. |
@@ -244,12 +250,46 @@ a load error, never a silently ignored selector.
 | `listing.pagination` | no | `mode: none` by default. |
 | `listing.allowEmpty` | no | `false`: an empty first page fails the run. |
 | `item.externalId` | no | `ValueSpec`; a selector or an attribute. |
-| `item.externalUrl` | yes | `ValueSpec`; selector, attribute or template. |
+| `item.externalUrl` | no | `ValueSpec`; selector, attribute or template. Required unless a supplement targets it. |
 | `item.fields` | yes | Contract paths → field specs (§4.3). |
+| `item.supplements` | no | Extra sources for values the card omits (§4.9). |
 | `crawl` | no | Declared link discovery (§4.6). Requires `"1.1"`. |
 | `detail` | no | Product-page enrichment (§4.7). Requires `"1.1"`. |
 | `rules.dedupeBy` | no | `externalId` (default) or `externalUrl`. |
 | `rules.rejectIfMissing` | no | Defaults to every `required` field plus `externalUrl`. |
+
+### 4.1.1 Service specs (`target: "service"`)
+
+Un spec de servicio describe planes de un proveedor, no productos de una tienda.
+Declara `target`, `provider` y rutas `service.*`; `store.storeId` se omite y la
+corrida se abre con `targetType: "service"`.
+
+```json
+{
+  "schemaVersion": "1.2",
+  "target": "service",
+  "store": { "slug": "entel-cl", "name": "Entel", "baseUrl": "https://www.entel.cl" },
+  "provider": { "slug": "entel", "name": "Entel" },
+  "match": { "hosts": ["www.entel.cl"], "pathPrefixes": ["/hogar/internet"] },
+  "listing": { "url": "https://www.entel.cl/hogar/internet", "root": "swiper-slide[data-ph2-precio]" },
+  "item": {
+    "externalId": { "selector": "[data-ph2-ficha-id]", "attribute": "data-ph2-ficha-id" },
+    "externalUrl": { "template": "https://www.entel.cl/hogar/internet#{externalId}" },
+    "fields": {
+      "service.name": { "selector": "h3[slot=\"plan-name\"]", "type": "string", "required": true },
+      "service.categorySlug": { "value": "internet-fibra-optica", "type": "slug" },
+      "service.attributes.velocidad_bajada_mbps": { "selector": "ads-card-planes-hibrida", "regex": "máxima\\s+([\\d.]+)\\s*Mbps", "type": "integer" },
+      "offer.price": { "selector": "[slot=\"price\"]", "attribute": "eds-text", "type": "money", "required": true }
+    }
+  },
+  "rules": { "dedupeBy": "externalId" }
+}
+```
+
+Los specs de servicio publicados son `entel-cl`, `movistar-cl` y `gtd-cl`;
+`tests/fixtures/entel-cl/listing.html` guarda el HTML real usado por las pruebas.
+Si el proveedor publica varios planes en una sola URL, el `externalId` es la
+identidad: el backend no distingue dos planes por la misma URL.
 
 ### 4.2 Reading a value (`ValueSpec`)
 
@@ -308,6 +348,16 @@ offer.shippingCost      offer.shippingFree      offer.available
 offer.stock             offer.condition         offer.productUrl
 ```
 
+Para `target: "service"` las rutas permitidas son:
+
+```
+service.name            service.categorySlug    service.description
+service.imageUrl        service.attributes.<key>
+offer.price             offer.currency          offer.billingPeriod
+offer.installationCost  offer.contractPeriod    offer.available
+offer.coverageSummary   offer.additionalCosts
+```
+
 Each field declares a `type`:
 
 | Type | Result |
@@ -324,9 +374,11 @@ Optional keys per field: `required` (default `false`), `default`, `currency`
 
 Hard contract requirements (rejected at load time if absent):
 
-* `product.name` and `offer.price` must exist and set `"required": true`.
-* `product.categorySlug` must exist.
-* `externalUrl` must be declared.
+* Producto: `product.name` and `offer.price` must exist and set `"required": true`;
+  `product.categorySlug` must exist.
+* Servicio: `service.name` and `offer.price` must exist and set
+  `"required": true`; `service.categorySlug` must exist.
+* `externalUrl` must be declared (in both targets).
 
 `offer.condition` is mapped through Spanish aliases (`nuevo` → `new`,
 `usado` → `used`, `reacondicionado` → `refurbished`). `offer.currency` extracts
@@ -343,19 +395,27 @@ an ISO-4217 code from labels such as `"$usd"`.
 `maxPages` is capped by `SCRAPER_MAX_PAGES`. A repeated URL always stops the
 walk, so a broken "next" link cannot loop forever.
 
-### 4.5 Why Falabella uses a template
+### 4.5 Why Falabella reads the URL from structured data
 
 Falabella injects the product `href` with JavaScript, so the listing HTML has
-the card `id` but no usable link. The spec therefore declares:
+no usable link in the card. Since TAL-242 the URL comes from the JSON-LD block
+the page publishes, joined by `data-key`:
 
 ```json
-"externalUrl": {
-  "template": "https://www.falabella.com/falabella-cl/product/{externalId}"
+"supplements": {
+  "externalUrl": {
+    "from": "jsonld",
+    "matchBy": { "attribute": "data-key" },
+    "valuePath": "url"
+  }
 }
 ```
 
-That is an explicit, reviewed rule. v2 never falls back to the listing URL: an
-item without a real product URL is rejected.
+The old template (`…/product/{externalId}`) is gone: it built
+`…/product/testId-pod-15267403`, which is not a product URL, and for half the
+cards the visible `id` does not match the canonical product at all. v2 never
+falls back to the listing URL: an item without a real product URL is rejected.
+See §4.9.
 
 ### 4.6 Declared discovery (`crawl`)
 
@@ -438,6 +498,11 @@ Merge policy:
 * Detail extraction failures never fail the run; only the listing phase (or a
   stop request) can do that.
 
+Ripley is the current example: its listing card has no description, so the
+`ripley-cl` spec declares `detail.fields.product.description` with
+`.description-container p`. Falabella's description is not in the static HTML;
+it comes from a third-party widget, so it is not extracted yet.
+
 ### 4.8 Page detection (`match.detect`)
 
 ```json
@@ -457,6 +522,46 @@ before a stale selector produces garbage items.
 The selector must match **any** page of the store, not just the listing. If it
 is listing-specific, leave `match.detect` out and use `detail.detect` for the
 detail container.
+
+### 4.9 Supplements (`item.supplements`)
+
+Some storefronts render the first cards of a listing with their images and
+links and leave the rest as skeletons, filled later by client-side JavaScript
+that this scraper never runs. The same page usually publishes the real values
+as structured data (a JSON-LD `ItemList`). A supplement is the declared bridge:
+
+```json
+"item": {
+  "supplements": {
+    "product.imageUrl": {
+      "from": "jsonld",
+      "matchBy": { "attribute": "data-key" },
+      "valuePath": "image"
+    }
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| the object key | `externalUrl` or a path already declared in `item.fields`. |
+| `from` | Only `jsonld` today. |
+| `matchBy` | `ValueSpec` (selector or attribute) that yields the product id from the card. |
+| `valuePath` | Dotted path inside the JSON-LD item (`image`, `offers.0.price`). |
+
+Rules:
+
+* The join key is the **first run of digits** of `matchBy` and of the entry's
+  `/product/<id>/` URL, so `data-key="15267403"` and `id="testId-pod-15267403"`
+  find the same entry. Entries without a product URL are ignored.
+* A supplement **never overwrites** a value the card produced: the visible
+  markup wins. For `externalUrl` it is the only source, so `item.externalUrl`
+  and a supplement targeting it are mutually exclusive, and an item that cannot
+  be joined is rejected (`externalUrl: required value not found`).
+* A malformed JSON-LD script is a **warning** in `run.json`, not a failure. The
+  index is built once per page, so each page of a listing uses its own block.
+* Only strings are accepted: a missing path or a non-string value means "no
+  value", never a guess.
 
 ---
 
@@ -596,7 +701,8 @@ curl -sS -X POST http://scraper-api:8095/runs/42/stop -H "Authorization: Bearer 
 ```
 
 Auth: `Authorization: Bearer $SCRAPER_API_TOKEN` (falls back to
-`INTERNAL_API_TOKEN`). If no token is configured, every protected endpoint
+`INTERNAL_API_TOKEN`; at least 32 characters, or the process refuses to start).
+If no token is configured, every protected endpoint
 (`/stores`, `/runs`, `/tasks`) answers `503`; health and readiness stay
 available for probes.
 
@@ -728,8 +834,10 @@ moves on; the process is not killed abruptly.
 
 The client speaks the same contract as v1:
 
-1. `POST /ingestion/runs` — opens a remote run with `storeId`.
-2. `POST /ingestion/runs/{id}/items` — batches of 1..100.
+1. `POST /ingestion/runs` — opens a remote run. Product runs send `storeId`;
+   service runs send `"targetType": "service"` and no `storeId`.
+2. `POST /ingestion/runs/{id}/items` — batches of 1..100 products;
+   `POST /ingestion/runs/{id}/services` — batches of 1..100 services.
 3. `POST /ingestion/runs/{id}/finish` — `success` or `failed`.
 
 Ingestion is enabled only when `INGESTION_API_URL` is set and
@@ -764,7 +872,7 @@ in `SCRAPED_DATA` and the catalog for replay.
 | `SCRAPER_BACKOFF_BASE` | `1.0` | Exponential backoff base, seconds. |
 | `SCRAPER_API_HOST` | `0.0.0.0` | Bind address. |
 | `SCRAPER_API_PORT` | `8095` | Bind port. |
-| `SCRAPER_API_TOKEN` | `INTERNAL_API_TOKEN` | Bearer token for the control API. |
+| `SCRAPER_API_TOKEN` | `INTERNAL_API_TOKEN` | Bearer token for the control API (≥ 32 chars; a shorter one stops the process). In Kubernetes both tokens come from the `soloservis-scraper` Secret. |
 | `SCRAPER_STOP_TIMEOUT` | `20` | Grace period for a controlled stop. |
 | `INGESTION_API_URL` | empty | Ingestion base URL. |
 | `INGESTION_API_TOKEN` | `INTERNAL_API_TOKEN` | Bearer token (≥ 32 chars). |
@@ -886,9 +994,24 @@ the spec and its fixture.
 | --- | --- |
 | `no store spec matches this URL` | `match.hosts`/`pathPrefixes` do not cover the URL. |
 | `matched by several specs` | Two specs claim the same host + prefix; narrow one. |
-| `the first listing page produced no cards` | `listing.root` drifted or the page is a bot wall. Check the saved HTML. |
+| `the first listing page produced no cards` | Usually a block or a redirect to a verification page; less often `listing.root` drifted. Check the saved HTML. |
 | `every card on the first page was rejected` | A required field selector drifted. Inspect `out/rejected/run-*.jsonl`. |
 | `409 store already has an open run` | A previous run is still `pending`/`running`; stop it or wait. |
+
+### Logging (TAL-249)
+
+`scraper serve` deja dos ajustes que se aplican solos al montar la app
+(`scraper/src/scraper/api/logging.py`):
+
+- Las sondas `/health` y `/ready` de Kubernetes **no** entran al access log: eran
+  el 99,7 % de las líneas y tapaban los errores reales.
+- Scrapling ya no imprime por su cuenta: se le quitan sus handlers y sus líneas
+  salen una sola vez, por el handler del root.
+
+Además, **cada corrida fallida deja un `WARNING`** con el slug de la tienda, el
+id de la corrida y el motivo. Antes el fallo quedaba sólo en el SQLite del
+scraper, y Mercado Libre pudo fallar trece noches seguidas sin que se viera en
+el log de la API.
 | `409 the scheduler is paused` | `POST /tasks/start` before running tasks. |
 | `409 task already has an open run` | The scheduler and an operator raced; wait or stop the task. |
 | `did not match match.detect` | The page is a soft-404, bot wall or the selector drifted. Inspect the saved HTML. |

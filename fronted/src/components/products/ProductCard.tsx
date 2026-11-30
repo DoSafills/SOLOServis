@@ -21,6 +21,12 @@ interface Props {
   compact?: boolean;
 }
 
+/**
+ * Tarjeta de producto horizontal: imagen a la izquierda y datos de la mejor
+ * oferta a la derecha. Recibe el producto, los estados de favorito,
+ * comparación y cesta, y los callbacks de acciones; `compact` reduce los
+ * tamaños mínimos para el catálogo de una tienda.
+ */
 export default function ProductCard({
   product,
   navigate,
@@ -35,6 +41,7 @@ export default function ProductCard({
   const [adding, setAdding] = useState(false);
   const addingRef = useRef(false);
   const bestOffer = getMinOffer(product);
+  const bestOfferUpdateDate = formatExactUpdateDate(bestOffer?.lastUpdated);
   const anomalousOfferIds = detectPriceAnomalies(product.offers, []).anomalousOfferIds;
   const bestOfferIsAnomalous = bestOffer !== undefined && anomalousOfferIds.has(bestOffer.offerId);
   const isInCart = cartProductIds.has(product.id);
@@ -47,6 +54,10 @@ export default function ProductCard({
       ? Math.round(((bestOffer.listPrice - bestOffer.price) / bestOffer.listPrice) * 100)
       : null;
 
+  /**
+   * Agrega la mejor oferta a la cesta evitando dobles clics con `addingRef`.
+   * Devuelve una promesa que se resuelve al terminar el callback del padre.
+   */
   const addProductToCart = async () => {
     if (!bestOffer || isInCart || addingRef.current) return;
     addingRef.current = true;
@@ -68,7 +79,7 @@ export default function ProductCard({
       }`}
     >
       <div
-        className="theme-media-panel relative w-[58%] shrink-0 cursor-pointer bg-slate-950/60"
+        className="relative w-[58%] shrink-0 cursor-pointer bg-white"
         style={{ clipPath: "polygon(0 0, 100% 0, 88% 100%, 0 100%)" }}
         onClick={() => navigate({ id: "product-detail", productId: product.id })}
       >
@@ -76,17 +87,13 @@ export default function ProductCard({
           <img
             src={product.image}
             alt={product.name}
-            className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-[1.03]"
+            className="absolute inset-0 h-full w-full object-contain object-center p-2 transition-transform duration-500 group-hover:scale-[1.03] sm:p-3"
           />
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-sm font-medium text-muted">
+          <div className="absolute inset-0 flex items-center justify-center text-sm font-medium text-slate-500">
             Sin imagen
           </div>
         )}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent to-slate-950/20"
-        />
         <div className="absolute right-1 top-1 z-20 rounded-full border border-bd bg-surface/90 backdrop-blur-md">
           <FavoriteButton
             active={isFavorite}
@@ -132,7 +139,7 @@ export default function ProductCard({
               </span>
               {bestOfferIsAnomalous && (
                 <span
-                  className="rounded-full border border-amber-300/50 bg-amber-400/15 px-1.5 py-0.5 text-[8px] font-semibold text-amber-200 sm:text-[9px]"
+                  className="rounded-full border border-amber-400 bg-amber-900 px-1.5 py-0.5 text-[8px] font-semibold text-amber-50 sm:text-[9px]"
                   title="Menos de la mitad de la mediana de otras ofertas"
                 >
                   Precio inusual
@@ -142,10 +149,10 @@ export default function ProductCard({
                 <span
                   className={`rounded-full border px-1.5 py-0.5 text-[8px] font-bold shadow-sm sm:text-[9px] ${
                     discountPercent >= 30
-                      ? "border-rose-300/70 bg-rose-500/25 text-rose-200 shadow-rose-500/20"
+                      ? "border-rose-400 bg-rose-900 text-rose-50 shadow-rose-900/20"
                       : discountPercent >= 15
-                        ? "border-amber-300/70 bg-amber-400/20 text-amber-100 shadow-amber-400/20"
-                        : "border-emerald-300/70 bg-emerald-500/20 text-emerald-200 shadow-emerald-500/20"
+                        ? "border-amber-400 bg-amber-900 text-amber-50 shadow-amber-900/20"
+                        : "border-emerald-400 bg-emerald-900 text-emerald-50 shadow-emerald-900/20"
                   }`}
                 >
                   -{discountPercent}%
@@ -155,12 +162,9 @@ export default function ProductCard({
           ) : (
             <div className="text-[9px] font-semibold text-muted">No disponible</div>
           )}
-          {bestOffer && (
-            <span
-              className="mt-0.5 block text-[8px] text-muted"
-              title={formatExactUpdateDate(bestOffer.lastUpdated) ?? "Actualización desconocida"}
-            >
-              {formatPriceUpdate(bestOffer.lastUpdated)}
+          {bestOffer && bestOfferUpdateDate && (
+            <span className="mt-0.5 block text-[8px] text-muted" title={bestOfferUpdateDate}>
+              Última verificación: {formatPriceUpdate(bestOffer.lastUpdated)}
             </span>
           )}
         </div>

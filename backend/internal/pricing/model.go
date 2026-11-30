@@ -116,6 +116,10 @@ type OfferWrite struct {
 	Stock        *int32
 	Condition    string
 	ProductURL   *string
+	// StoreSKU es el SKU que la tienda publica en esta oferta (TAL-255).
+	// Vive en la oferta y no en el producto porque product.sku es UNIQUE: un
+	// producto publicado en dos tiendas tiene un SKU distinto en cada una.
+	StoreSKU *string
 }
 
 // moneyPattern admite lo que cabe en NUMERIC(12,2): 10 enteros y 2 decimales.
