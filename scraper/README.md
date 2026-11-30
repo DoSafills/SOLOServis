@@ -994,9 +994,24 @@ the spec and its fixture.
 | --- | --- |
 | `no store spec matches this URL` | `match.hosts`/`pathPrefixes` do not cover the URL. |
 | `matched by several specs` | Two specs claim the same host + prefix; narrow one. |
-| `the first listing page produced no cards` | `listing.root` drifted or the page is a bot wall. Check the saved HTML. |
+| `the first listing page produced no cards` | Usually a block or a redirect to a verification page; less often `listing.root` drifted. Check the saved HTML. |
 | `every card on the first page was rejected` | A required field selector drifted. Inspect `out/rejected/run-*.jsonl`. |
 | `409 store already has an open run` | A previous run is still `pending`/`running`; stop it or wait. |
+
+### Logging (TAL-249)
+
+`scraper serve` deja dos ajustes que se aplican solos al montar la app
+(`scraper/src/scraper/api/logging.py`):
+
+- Las sondas `/health` y `/ready` de Kubernetes **no** entran al access log: eran
+  el 99,7 % de las líneas y tapaban los errores reales.
+- Scrapling ya no imprime por su cuenta: se le quitan sus handlers y sus líneas
+  salen una sola vez, por el handler del root.
+
+Además, **cada corrida fallida deja un `WARNING`** con el slug de la tienda, el
+id de la corrida y el motivo. Antes el fallo quedaba sólo en el SQLite del
+scraper, y Mercado Libre pudo fallar trece noches seguidas sin que se viera en
+el log de la API.
 | `409 the scheduler is paused` | `POST /tasks/start` before running tasks. |
 | `409 task already has an open run` | The scheduler and an operator raced; wait or stop the task. |
 | `did not match match.detect` | The page is a soft-404, bot wall or the selector drifted. Inspect the saved HTML. |

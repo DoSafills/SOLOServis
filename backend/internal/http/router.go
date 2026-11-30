@@ -236,6 +236,22 @@ func registerIngestionRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger
 		r.Post("/ingestion/runs/{id}/services", handler.AddServices)
 		r.Post("/ingestion/runs/{id}/finish", handler.FinishRun)
 	})
+
+	// Revisión de productos que podrían ser el mismo artículo publicado en otra
+	// tienda (TAL-255). El barrido y la lista usan el mismo token que la ingesta;
+	// aceptar y rechazar exigen admin: fusionar es una decisión de catálogo y no
+	// algo que el scraper pueda hacer por su cuenta.
+	candidates := ingestion.NewMatchHandler(runs, logger)
+	r.Group(func(r chi.Router) {
+		r.Use(ingestionOnly(db, logger))
+		r.Post("/ingestion/match-candidates/scan", candidates.Scan)
+		r.Get("/ingestion/match-candidates", candidates.List)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(adminOnly(db, logger))
+		r.Post("/ingestion/match-candidates/{id}/accept", candidates.Accept)
+		r.Post("/ingestion/match-candidates/{id}/reject", candidates.Reject)
+	})
 }
 
 func registerServiceRoutes(r chi.Router, db *pgxpool.Pool, logger *slog.Logger) {

@@ -1072,3 +1072,365 @@ func TestIngestionIntegration_Servicios(t *testing.T) {
 		t.Fatalf("servicio en corrida de producto = %d %s", rejected.Code, rejected.Body.String())
 	}
 }
+
+// TestIngestionIntegration_ProductoCompartidoEntreTiendas cubre TAL-255 contra
+// PostgreSQL real: el mismo artículo publicado por dos tiendas queda en UN
+// producto con una oferta por tienda, cada oferta conserva el SKU de su tienda,
+// reingerir no duplica y lo que no coincide (otra capacidad, sin marca) sigue
+// separado. Se omite sin TEST_DATABASE_URL.
+func TestIngestionIntegration_ProductoCompartidoEntreTiendas(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL no definida: se omite el test de integración")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	tag := "tal255-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	sourceA, sourceB := "Scraper A "+tag, "Scraper B "+tag
+	brand := "Altus " + tag
+	var storeA, storeB int32
+
+	// Se registra antes de crear datos: la limpieza corre aunque el test falle.
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM data_source WHERE name = ANY($1)`, []string{sourceA, sourceB})
+		_, _ = pool.Exec(ctx, `DELETE FROM product WHERE name LIKE $1`, "%"+tag+"%")
+		_, _ = pool.Exec(ctx, `DELETE FROM store WHERE id = ANY($1)`, []int32{storeA, storeB})
+		_, _ = pool.Exec(ctx, `DELETE FROM brand b WHERE b.name = $1
+			AND NOT EXISTS (SELECT 1 FROM product p WHERE p.brand_id = b.id)`, brand)
+	})
+
+	must := func(err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	must(pool.QueryRow(ctx, `INSERT INTO store (name) VALUES ($1) RETURNING id`, "Ripley "+tag).Scan(&storeA), "tienda A")
+	must(pool.QueryRow(ctx, `INSERT INTO store (name) VALUES ($1) RETURNING id`, "Falabella "+tag).Scan(&storeB), "tienda B")
+
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	runs := NewRepository(pool)
+	h := NewHandler(runs, NewProcessor(runs, products.NewRepository(pool), pricing.NewRepository(pool), &fakeNotifier{}, logger), nil, logger)
+	router := chi.NewRouter()
+	router.Use(httpx.RequestID)
+	router.Post("/ingestion/runs", h.OpenRun)
+	router.Post("/ingestion/runs/{id}/items", h.AddItems)
+
+	do := func(method, path string, body any) *httptest.ResponseRecorder {
+		encoded, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, strings.NewReader(string(encoded)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	open := func(source string, store int32) int32 {
+		t.Helper()
+		rec := do(http.MethodPost, "/ingestion/runs", map[string]any{
+			"source": map[string]any{"name": source, "baseUrl": "https://tienda.example.test"}, "storeId": store})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("abrir corrida = %d %s", rec.Code, rec.Body.String())
+		}
+		var run Run
+		_ = json.Unmarshal(rec.Body.Bytes(), &run)
+		return run.ID
+	}
+	// item arma un ítem del contrato. brandName vacío deja el producto sin marca,
+	// que es el caso que NO debe unirse entre tiendas.
+	item := func(sku, name, brandName, productURL string) map[string]any {
+		product := map[string]any{
+			"sku": sku, "name": name, "categorySlug": "refrigeradores",
+			"attributes": map[string]any{"capacidad_litros": 242},
+		}
+		if brandName != "" {
+			product["brand"] = brandName
+		}
+		return map[string]any{
+			"externalId": sku,
+			"product":    product,
+			"offer":      map[string]any{"price": 299990, "productUrl": productURL},
+		}
+	}
+	send := func(runID int32, list ...map[string]any) BatchResult {
+		t.Helper()
+		rec := do(http.MethodPost, fmt.Sprintf("/ingestion/runs/%d/items", runID), map[string]any{"items": list})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("lote = %d %s", rec.Code, rec.Body.String())
+		}
+		var result BatchResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &result)
+		return result
+	}
+
+	// El mismo artículo en las dos tiendas: igual salvo mayúsculas y espacios,
+	// distinto SKU y distinta URL. Es el caso del reporte de TAL-255.
+	nombreRipley := "REFRIGERADOR 242L NO FROST TOP FREEZER INVERTER ALTUS 1250IN " + tag
+	nombreFalabella := "Refrigerador  242L No Frost Top Freezer Inverter Altus 1250IN " + tag
+
+	first := send(open(sourceA, storeA), item("RIPLEY-1", nombreRipley, brand, "https://ripley.example.test/p/1"))
+	if len(first.Results) != 1 || first.Results[0].Status != ItemCreated {
+		t.Fatalf("primera tienda debe crear el producto: %+v", first)
+	}
+	publicID := first.Results[0].ProductID
+
+	second := send(open(sourceB, storeB), item("FALABELLA-1", nombreFalabella, brand, "https://falabella.example.test/p/9"))
+	if len(second.Results) != 1 || second.Results[0].Status != ItemUpdated || second.Results[0].ProductID != publicID {
+		t.Fatalf("la segunda tienda debe reutilizar el producto %s, no crear otro: %+v", publicID, second)
+	}
+
+	countProducts := func() int {
+		t.Helper()
+		var n int
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM product WHERE name LIKE $1`, "%"+tag+"%").Scan(&n), "contar productos")
+		return n
+	}
+	countOffers := func() int {
+		t.Helper()
+		var n int
+		must(pool.QueryRow(ctx, `
+			SELECT count(*) FROM product_offer o JOIN product p ON p.id = o.product_id
+			WHERE p.name LIKE $1`, "%"+tag+"%").Scan(&n), "contar ofertas")
+		return n
+	}
+	if got := countProducts(); got != 1 {
+		t.Fatalf("productos = %d, quiero 1 (un solo artículo entre las dos tiendas)", got)
+	}
+	if got := countOffers(); got != 2 {
+		t.Fatalf("ofertas = %d, quiero 2 (una por tienda)", got)
+	}
+	// El SKU de cada tienda queda en su propia oferta: product.sku es UNIQUE y no
+	// puede guardar los dos.
+	var skuA, skuB *string
+	must(pool.QueryRow(ctx, `
+		SELECT max(o.store_sku) FILTER (WHERE o.store_id = $1), max(o.store_sku) FILTER (WHERE o.store_id = $2)
+		FROM product_offer o JOIN product p ON p.id = o.product_id
+		WHERE p.name LIKE $3`, storeA, storeB, "%"+tag+"%").Scan(&skuA, &skuB), "leer store_sku")
+	if skuA == nil || *skuA != "RIPLEY-1" || skuB == nil || *skuB != "FALABELLA-1" {
+		t.Fatalf("store_sku por tienda = %v / %v, quiero RIPLEY-1 / FALABELLA-1", skuA, skuB)
+	}
+
+	// Reingerir las dos tiendas no duplica ni el producto ni las ofertas.
+	send(open(sourceA, storeA), item("RIPLEY-1", nombreRipley, brand, "https://ripley.example.test/p/1"))
+	send(open(sourceB, storeB), item("FALABELLA-1", nombreFalabella, brand, "https://falabella.example.test/p/9"))
+	if got := countProducts(); got != 1 {
+		t.Fatalf("productos tras reingerir = %d, quiero 1", got)
+	}
+	if got := countOffers(); got != 2 {
+		t.Fatalf("ofertas tras reingerir = %d, quiero 2", got)
+	}
+
+	// La misma marca con otra capacidad es otro producto: no se fusiona por
+	// compartir marca y categoría.
+	variante := send(open(sourceB, storeB), item("FALABELLA-2",
+		"Refrigerador 320L No Frost Top Freezer Inverter Altus 1600IN "+tag, brand,
+		"https://falabella.example.test/p/10"))
+	if len(variante.Results) != 1 || variante.Results[0].Status != ItemCreated || variante.Results[0].ProductID == publicID {
+		t.Fatalf("otra capacidad debe ser otro producto: %+v", variante)
+	}
+
+	// Sin marca no hay confianza suficiente: dos tiendas, dos productos.
+	send(open(sourceA, storeA), item("RIPLEY-3", "Congelador horizontal 200L "+tag, "", "https://ripley.example.test/p/3"))
+	sinMarca := send(open(sourceB, storeB), item("FALABELLA-3", "Congelador horizontal 200L "+tag, "", "https://falabella.example.test/p/4"))
+	if len(sinMarca.Results) != 1 || sinMarca.Results[0].Status != ItemCreated {
+		t.Fatalf("sin marca cada tienda conserva su producto: %+v", sinMarca)
+	}
+	if got := countProducts(); got != 4 {
+		t.Fatalf("productos = %d, quiero 4 (2 del artículo compartido y su variante, 2 sin marca)", got)
+	}
+}
+
+// TestIngestionIntegration_ParejasDeProductosDudosos cubre la revisión de
+// TAL-255 contra PostgreSQL real: el barrido propone solo las parejas que se
+// parecen sin coincidir, aceptar fusiona y mueve las ofertas, rechazar deja los
+// productos separados y un producto con datos de usuario no se fusiona.
+// Se omite sin TEST_DATABASE_URL.
+func TestIngestionIntegration_ParejasDeProductosDudosos(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL no definida: se omite el test de integración")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	tag := "tal255rev-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	brand := "Revisor " + tag
+	var storeA, storeB, userID int32
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM product WHERE name LIKE $1`, "%"+tag+"%")
+		_, _ = pool.Exec(ctx, `DELETE FROM store WHERE id = ANY($1)`, []int32{storeA, storeB})
+		_, _ = pool.Exec(ctx, `DELETE FROM user_account WHERE id = $1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM brand b WHERE b.name = $1
+			AND NOT EXISTS (SELECT 1 FROM product p WHERE p.brand_id = b.id)`, brand)
+	})
+	must := func(err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	must(pool.QueryRow(ctx, `INSERT INTO store (name) VALUES ($1) RETURNING id`, "Tienda A "+tag).Scan(&storeA), "tienda A")
+	must(pool.QueryRow(ctx, `INSERT INTO store (name) VALUES ($1) RETURNING id`, "Tienda B "+tag).Scan(&storeB), "tienda B")
+	must(pool.QueryRow(ctx, `INSERT INTO user_account (name, email, password_hash) VALUES ($1, $2, 'x') RETURNING id`,
+		"Revisor "+tag, tag+"@example.test").Scan(&userID), "usuario")
+
+	var brandID, categoryID, legacyCategoryID int32
+	must(pool.QueryRow(ctx, `INSERT INTO brand (name) VALUES ($1) RETURNING id`, brand).Scan(&brandID), "marca")
+	must(pool.QueryRow(ctx, `SELECT id, legacy_product_category_id FROM categories WHERE slug = 'refrigeradores'`).
+		Scan(&categoryID, &legacyCategoryID), "categoría")
+
+	// newProduct inserta un producto activo del grupo y devuelve su id interno.
+	newProduct := func(name string) int32 {
+		t.Helper()
+		var id int32
+		must(pool.QueryRow(ctx, `
+			INSERT INTO product (category_id, category_ref, brand_id, name)
+			VALUES ($1, $2, $3, $4) RETURNING id`, legacyCategoryID, categoryID, brandID, name).Scan(&id), "producto")
+		return id
+	}
+	newOffer := func(productID, storeID int32, price int, productURL string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `
+			INSERT INTO product_offer (product_id, store_id, price, product_url)
+			VALUES ($1, $2, $3, $4)`, productID, storeID, price, productURL)
+		must(err, "oferta")
+	}
+	candidateBetween := func(a, b int32) (int32, float64, bool) {
+		t.Helper()
+		lo, hi := a, b
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		var id int32
+		var score float64
+		err := pool.QueryRow(ctx, `
+			SELECT id, score::float8 FROM product_match_candidate
+			WHERE product_id = $1 AND candidate_id = $2`, lo, hi).Scan(&id, &score)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, 0, false
+		}
+		must(err, "leer pareja")
+		return id, score, true
+	}
+	countProducts := func() int {
+		t.Helper()
+		var n int
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM product WHERE name LIKE $1`, "%"+tag+"%").Scan(&n), "contar productos")
+		return n
+	}
+
+	runs := NewRepository(pool)
+
+	// Mismo artículo, mismas palabras en otro orden: es candidato, no se une solo.
+	p1 := newProduct("REFRIGERADOR 242L NO FROST ALTUS " + tag)
+	p2 := newProduct("242L No Frost Altus Refrigerador " + tag)
+	newOffer(p1, storeA, 299990, "https://a.example.test/1")
+	newOffer(p2, storeB, 305990, "https://b.example.test/2")
+	// Misma marca y categoría, otra capacidad: NO debe proponerse.
+	p3 := newProduct("Refrigerador 320L No Frost Altus " + tag)
+	newOffer(p3, storeB, 399990, "https://b.example.test/3")
+
+	if _, err := runs.ScanMatchCandidates(ctx, DefaultMatchThreshold); err != nil {
+		t.Fatalf("barrido: %v", err)
+	}
+	candidateID, score, ok := candidateBetween(p1, p2)
+	if !ok {
+		t.Fatalf("el barrido debe proponer la pareja %d/%d (mismas palabras en otro orden)", p1, p2)
+	}
+	if score < DefaultMatchThreshold {
+		t.Fatalf("puntaje = %v, quiero >= %v", score, DefaultMatchThreshold)
+	}
+	if _, _, ok := candidateBetween(p1, p3); ok {
+		t.Fatalf("otra capacidad (%d/%d) no debe proponerse como pareja", p1, p3)
+	}
+
+	// Aceptar fusiona: sobrevive uno, las dos ofertas quedan en él y el otro se va.
+	result, err := runs.AcceptMatchCandidate(ctx, candidateID, "usuario:1")
+	if err != nil {
+		t.Fatalf("aceptar: %v", err)
+	}
+	if result.OffersMoved != 1 {
+		t.Fatalf("ofertas movidas = %d, quiero 1", result.OffersMoved)
+	}
+	if got := countProducts(); got != 2 {
+		t.Fatalf("productos = %d, quiero 2 (la pareja fusionada y la otra capacidad)", got)
+	}
+	var keptID, offers, stores int32
+	must(pool.QueryRow(ctx, `SELECT id FROM product WHERE public_id = $1`, result.KeptProductID).
+		Scan(&keptID), "id del superviviente")
+	must(pool.QueryRow(ctx, `
+		SELECT count(*), count(DISTINCT store_id) FROM product_offer
+		WHERE product_id = $1`, keptID).Scan(&offers, &stores), "ofertas del superviviente")
+	if offers != 2 || stores != 2 {
+		t.Fatalf("el superviviente debe tener 2 ofertas de 2 tiendas, tiene %d de %d", offers, stores)
+	}
+
+	// Ya resuelta: no se puede volver a aceptar.
+	if _, err := runs.AcceptMatchCandidate(ctx, candidateID, "usuario:1"); !errors.Is(err, ErrMatchCandidateResolved) {
+		t.Fatalf("segunda aceptación = %v, quiero ErrMatchCandidateResolved", err)
+	}
+
+	// Rechazar deja los dos productos separados y no vuelve a proponer la pareja.
+	p4 := newProduct("LAVADORA SAMSUNG 11KG " + tag)
+	p5 := newProduct("Samsung Lavadora 11kg " + tag)
+	rejectID, _, ok := candidateBetween(p4, p5)
+	if !ok {
+		if _, err := runs.ScanMatchCandidates(ctx, DefaultMatchThreshold); err != nil {
+			t.Fatalf("segundo barrido: %v", err)
+		}
+		rejectID, _, ok = candidateBetween(p4, p5)
+	}
+	if !ok {
+		t.Fatalf("el barrido debe proponer la pareja %d/%d", p4, p5)
+	}
+	rejected, err := runs.RejectMatchCandidate(ctx, rejectID, "usuario:1")
+	if err != nil || rejected.Status != "rejected" {
+		t.Fatalf("rechazar = %+v, %v", rejected, err)
+	}
+	before := countProducts()
+	if _, err := runs.ScanMatchCandidates(ctx, DefaultMatchThreshold); err != nil {
+		t.Fatalf("tercer barrido: %v", err)
+	}
+	after := countProducts()
+	if before != after {
+		t.Fatalf("productos antes/después del barrido = %d/%d, no debe cambiar nada", before, after)
+	}
+	if _, _, ok := candidateBetween(p4, p5); !ok {
+		t.Fatalf("la pareja rechazada debe seguir registrada")
+	}
+
+	// Con datos de usuario no se fusiona: se conserva todo y se avisa.
+	p6 := newProduct("SECADORA ALTUS 8KG " + tag)
+	p7 := newProduct("Altus Secadora 8kg " + tag)
+	newOffer(p6, storeA, 199990, "https://a.example.test/6")
+	newOffer(p7, storeB, 205990, "https://b.example.test/7")
+	if _, err := pool.Exec(ctx, `INSERT INTO product_review (user_id, product_id, rating) VALUES ($1, $2, 5)`,
+		userID, p7); err != nil {
+		t.Fatalf("reseña: %v", err)
+	}
+	if _, err := runs.ScanMatchCandidates(ctx, DefaultMatchThreshold); err != nil {
+		t.Fatalf("barrido final: %v", err)
+	}
+	reviewID, _, ok := candidateBetween(p6, p7)
+	if !ok {
+		t.Fatalf("el barrido debe proponer la pareja con reseña")
+	}
+	if _, err := runs.AcceptMatchCandidate(ctx, reviewID, "usuario:1"); !errors.Is(err, ErrMergeHasUserData) {
+		t.Fatalf("aceptar con reseña = %v, quiero ErrMergeHasUserData", err)
+	}
+	var stillThere int
+	must(pool.QueryRow(ctx, `SELECT count(*) FROM product WHERE id = ANY($1)`, []int32{p6, p7}).Scan(&stillThere), "productos con reseña")
+	if stillThere != 2 {
+		t.Fatalf("productos con reseña = %d, quiero 2 (no se fusiona)", stillThere)
+	}
+}

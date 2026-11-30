@@ -396,16 +396,27 @@ func (r *Repository) BeginTx(ctx context.Context) (pgx.Tx, error) {
 	return r.db.Begin(ctx)
 }
 
-// FindProduct busca un producto ya catalogado: primero por SKU y, si no lo
-// encuentra (o no hay SKU), por marca + modelo sin distinguir mayúsculas.
-// Luego usa la identidad que el scraper siempre envía: una oferta de la misma
-// tienda con la misma URL (TAL-169), comparada sin parámetros ni fragmento
-// porque las tiendas agregan parámetros de seguimiento que cambian en cada
-// corrida (Ripley: pos, catPos, ps). Por último, cuando el ítem no trae SKU ni
-// modelo (caso normal del scraper), reconoce el mismo producto por marca,
-// nombre normalizado y categoría, siempre dentro de la misma tienda: es el
-// caso de las variantes de color, que la tienda publica con otra URL (TAL-191).
-// Prefiere los activos.
+// FindProduct busca un producto ya catalogado, de la identidad más exacta a la
+// más débil:
+//
+//  1. SKU en product.sku (el SKU canónico que cargó un admin).
+//  2. SKU de la tienda en la oferta (product_offer.store_sku, TAL-255): es el
+//     peldaño exacto y por tienda, el que sobrevive cuando el mismo producto
+//     está publicado en varias.
+//  3. Marca + modelo sin distinguir mayúsculas, en cualquier tienda.
+//  4. Una oferta de la misma tienda con la misma URL (TAL-169), comparada sin
+//     parámetros ni fragmento porque las tiendas agregan parámetros de
+//     seguimiento que cambian en cada corrida (Ripley: pos, catPos, ps).
+//  5. Marca + categoría + nombre normalizado, en cualquier tienda (TAL-255):
+//     un mismo artículo publicado en Ripley y en Falabella se escribe igual,
+//     salvo mayúsculas y espacios, y el ticket pide un solo producto con una
+//     oferta por publicación. Entre candidatos prefiere el que ya tiene oferta
+//     en esta tienda, para actualizar esa oferta en vez de repartir la misma
+//     publicación en dos filas.
+//
+// El peldaño de la URL mira siempre dentro de la misma tienda, y el último
+// exige marca: sin marca no hay confianza suficiente para unir dos
+// publicaciones, así que cada tienda conserva su producto.
 func (r *Repository) FindProduct(ctx context.Context, sku, brand, model, name, categorySlug string, storeID int32, productURL string) (ExistingProduct, bool, error) {
 	return findProduct(ctx, r.db, sku, brand, model, name, categorySlug, storeID, productURL)
 }
@@ -422,6 +433,22 @@ func findProduct(ctx context.Context, q rowQuerier, sku, brand, model, name, cat
 	if sku != "" {
 		err := q.QueryRow(ctx, `SELECT id, public_id::text, active FROM product WHERE sku = $1`, sku).
 			Scan(&p.ID, &p.PublicID, &p.Active)
+		if err == nil {
+			return p, true, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return ExistingProduct{}, false, err
+		}
+		// El mismo SKU publicado por esta tienda antes (TAL-255). Es la
+		// identidad exacta de una publicación: sobrevive a que el nombre cambie
+		// y a que el producto también esté en otra tienda. Se devuelve la URL
+		// guardada para actualizar esa oferta en lugar de crear otra.
+		err = q.QueryRow(ctx, `
+			SELECT p.id, p.public_id::text, p.active, o.product_url
+			FROM product_offer o JOIN product p ON p.id = o.product_id
+			WHERE o.store_id = $1 AND o.store_sku <> '' AND lower(o.store_sku) = lower($2)
+			ORDER BY p.active DESC, o.id LIMIT 1`, storeID, sku).
+			Scan(&p.ID, &p.PublicID, &p.Active, &p.OfferURL)
 		if err == nil {
 			return p, true, nil
 		}
@@ -463,25 +490,34 @@ func findProduct(ctx context.Context, q rowQuerier, sku, brand, model, name, cat
 	if brand == "" || name == "" || categorySlug == "" {
 		return ExistingProduct{}, false, nil
 	}
-	// Último recurso (TAL-191): misma tienda, misma marca, misma categoría y
-	// mismo nombre (sin distinguir mayúsculas ni espacios repetidos). Las
-	// variantes de color de un mismo producto comparten nombre y cambian la URL,
-	// así que sus ofertas quedan bajo un solo producto. Dos productos distintos
-	// de la misma marca y categoría tienen nombres distintos y no se unen.
+	// Último recurso (TAL-255): misma marca, misma categoría y mismo nombre, sin
+	// distinguir mayúsculas ni espacios repetidos, en CUALQUIER tienda. Es el
+	// caso del mismo artículo publicado en Ripley y en Falabella: se escribe
+	// igual salvo mayúsculas, y el catálogo debe tener un producto con una
+	// oferta por publicación.
+	//
+	// Antes esta búsqueda exigía que la tienda ya tuviera una oferta en el
+	// producto (TAL-191), lo que la dejaba sin efecto entre tiendas: cada
+	// corrida creaba el producto de la otra tienda de nuevo. Tampoco se relaja
+	// el resto: sin marca no se une nada, y dos productos de la misma marca y
+	// categoría con nombres distintos (variantes, capacidades) siguen separados.
+	//
+	// Entre varios candidatos se prefiere el que ya tiene oferta en esta tienda,
+	// para actualizarla en vez de repartir la misma publicación en dos ofertas.
 	var storeHasProduct bool
 	err := q.QueryRow(ctx, `
 		SELECT p.id, p.public_id::text, p.active, EXISTS (
-			SELECT 1 FROM product_offer o WHERE o.product_id = p.id AND o.store_id = $4)
+			SELECT 1 FROM product_offer o WHERE o.product_id = p.id AND o.store_id = $4) AS store_has_product
 		FROM product p
 		JOIN brand b ON b.id = p.brand_id
 		JOIN categories c ON c.id = p.category_ref
 		WHERE lower(b.name) = lower($1)
 		  AND c.slug = $2
-		  AND lower(trim(regexp_replace(p.name, '[[:space:]]+', ' ', 'g'))) =
-		      lower(trim(regexp_replace($3, '[[:space:]]+', ' ', 'g')))
-		ORDER BY p.active DESC, p.id LIMIT 1`, brand, categorySlug, name, storeID).
+		  AND lower(btrim(regexp_replace(p.name, '[[:space:]]+', ' ', 'g'))) =
+		      lower(btrim(regexp_replace($3, '[[:space:]]+', ' ', 'g')))
+		ORDER BY p.active DESC, store_has_product DESC, p.id LIMIT 1`, brand, categorySlug, name, storeID).
 		Scan(&p.ID, &p.PublicID, &p.Active, &storeHasProduct)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !storeHasProduct) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ExistingProduct{}, false, nil
 	}
 	if err != nil {

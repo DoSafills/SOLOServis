@@ -645,6 +645,16 @@ class RunManager:
                     )
                     result.status = RUN_STATUS_FAILED
                 job.result = result
+                # TAL-249: una corrida fallida deja un WARNING con tienda, id y
+                # motivo. Antes solo quedaba en el SQLite del scraper, y una
+                # tienda pudo fallar trece noches seguidas sin que se viera.
+                if result.status == RUN_STATUS_FAILED:
+                    _log.warning(
+                        "run %s failed for %s: %s",
+                        job.run_id,
+                        job.spec.slug,
+                        result.error or "no reason reported",
+                    )
         finally:
             self._active.pop(job.run_id, None)
             if job.task_id is not None and job.result is not None:

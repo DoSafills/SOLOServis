@@ -43,6 +43,9 @@ func TestRouters_CableadoSinCambiarRespuestas(t *testing.T) {
 		{"pricing id inválido", NewPricingRouter(nil, frontendURL), http.MethodGet, "/offers/abc", "", "", 400, "", httpx.CodeInvalidParameter},
 		{"ingestion sin token", NewIngestionRouter(nil, frontendURL), http.MethodPost, "/ingestion/runs", `{}`, "application/json", 401, "", httpx.CodeUnauthorized},
 		{"ingestion lectura sin token", NewIngestionRouter(nil, frontendURL), http.MethodGet, "/ingestion/runs", "", "", 401, "", httpx.CodeUnauthorized},
+		{"parejas barrido sin token", NewIngestionRouter(nil, frontendURL), http.MethodPost, "/ingestion/match-candidates/scan", "", "", 401, "", httpx.CodeUnauthorized},
+		{"parejas lista sin token", NewIngestionRouter(nil, frontendURL), http.MethodGet, "/ingestion/match-candidates", "", "", 401, "", httpx.CodeUnauthorized},
+		{"pareja aceptar sin token", NewIngestionRouter(nil, frontendURL), http.MethodPost, "/ingestion/match-candidates/1/accept", "", "", 401, "", httpx.CodeUnauthorized},
 		{"pricing POST sin token", NewPricingRouter(nil, frontendURL), http.MethodPost, "/offers", `{}`, "application/json", 401, "", httpx.CodeUnauthorized},
 		{"pricing PUT sin token", NewPricingRouter(nil, frontendURL), http.MethodPut, "/offers/1", `{}`, "application/json", 401, "", httpx.CodeUnauthorized},
 	}
@@ -395,7 +398,8 @@ func TestComparisonRouter_RutasRegistradas(t *testing.T) {
 	}
 }
 
-// Ingestion API (TAL-77): todas las rutas exigen admin o INGESTION_API_TOKEN (TAL-199).
+// Ingestion API (TAL-77): todas las rutas exigen admin o INGESTION_API_TOKEN
+// (TAL-199); aceptar y rechazar parejas, solo admin (TAL-255).
 func TestIngestionRouter_RutasRegistradas(t *testing.T) {
 	want := []string{
 		"GET /health",
@@ -405,6 +409,10 @@ func TestIngestionRouter_RutasRegistradas(t *testing.T) {
 		"POST /ingestion/runs/{id}/items",
 		"POST /ingestion/runs/{id}/services",
 		"POST /ingestion/runs/{id}/finish",
+		"POST /ingestion/match-candidates/scan",
+		"GET /ingestion/match-candidates",
+		"POST /ingestion/match-candidates/{id}/accept",
+		"POST /ingestion/match-candidates/{id}/reject",
 	}
 
 	got := map[string]bool{}

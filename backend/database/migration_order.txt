@@ -130,3 +130,12 @@
 
 # 050: elimina el producto demo SEED-WHIRLPOOL-WRS571CIHZ creado por 048.
 050_delete_seed_producto_demo.sql
+
+# TAL-255: SKU por oferta e índices que sostienen el matcher entre tiendas.
+051_product_identity_across_stores.sql
+
+# TAL-255: fusiona los duplicados entre tiendas que ya existían; no aborta, omite.
+052_merge_duplicate_products_across_stores.sql
+
+# TAL-255: parejas de productos dudosos para revisión humana (no se fusionan solas).
+053_product_match_candidate.sql

@@ -256,19 +256,22 @@ type ProductImage struct {
 }
 
 type ProductOffer struct {
-	ID           int32              `json:"id"`
-	ProductID    int32              `json:"product_id"`
-	StoreID      int32              `json:"store_id"`
-	Price        pgtype.Numeric     `json:"price"`
-	ListPrice    pgtype.Numeric     `json:"list_price"`
-	Currency     string             `json:"currency"`
-	ShippingCost pgtype.Numeric     `json:"shipping_cost"`
-	ShippingFree bool               `json:"shipping_free"`
-	Available    bool               `json:"available"`
-	Stock        pgtype.Int4        `json:"stock"`
-	Condition    string             `json:"condition"`
-	ProductUrl   pgtype.Text        `json:"product_url"`
-	LastUpdated  pgtype.Timestamptz `json:"last_updated"`
+	ID           int32          `json:"id"`
+	ProductID    int32          `json:"product_id"`
+	StoreID      int32          `json:"store_id"`
+	Price        pgtype.Numeric `json:"price"`
+	ListPrice    pgtype.Numeric `json:"list_price"`
+	Currency     string         `json:"currency"`
+	ShippingCost pgtype.Numeric `json:"shipping_cost"`
+	ShippingFree bool           `json:"shipping_free"`
+	Available    bool           `json:"available"`
+	Stock        pgtype.Int4    `json:"stock"`
+	Condition    string         `json:"condition"`
+	ProductUrl   pgtype.Text    `json:"product_url"`
+	// StoreSku: SKU que la tienda publica en esta oferta (migracion 051,
+	// TAL-255). product.sku es UNIQUE y no puede guardar el de dos tiendas.
+	StoreSku    pgtype.Text        `json:"store_sku"`
+	LastUpdated pgtype.Timestamptz `json:"last_updated"`
 }
 
 type ProductPriceHistory struct {

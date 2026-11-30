@@ -334,8 +334,13 @@ class Visor:
                           f"quiero {caso.codigo}")
         if caso.total and not resp.headers.get("x-total-count", "").isdigit():
             fallas.append("falta X-Total-Count numérico")
-        if caso.contiene and caso.contiene.format(**ctx) not in resp.texto:
-            fallas.append(f"la respuesta no contiene {caso.contiene.format(**ctx)!r}")
+        if caso.contiene:
+            # Sin distinguir mayúsculas: el nombre de una marca lo fija el
+            # scraper ("SAMSUNG") o la semilla ("Samsung") y el escenario solo
+            # comprueba que la marca aparezca, no cómo la escribió el origen.
+            esperado = caso.contiene.format(**ctx)
+            if esperado.lower() not in resp.texto.lower():
+                fallas.append(f"la respuesta no contiene {esperado!r}")
         if caso.igual_a:
             otra = self.respuestas.get(self.buscar_id(caso.igual_a))
             if otra is None:

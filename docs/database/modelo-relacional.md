@@ -79,6 +79,7 @@ erDiagram
         int stock "nullable"
         varchar condition
         text product_url "nullable"
+        varchar store_sku "nullable; SKU de la tienda (TAL-255)"
         timestamp last_updated
     }
 
