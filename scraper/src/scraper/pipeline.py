@@ -546,6 +546,7 @@ async def _enrich_from_detail(
         return
 
     merge_warnings = apply_detail(target, result.values)
+    target.product.specifications.update(result.specifications)
     warnings.extend(merge_warnings)
     if not merge_warnings:
         await asyncio.to_thread(repo.update_item, settings.db_path, run_id, target)

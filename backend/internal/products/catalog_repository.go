@@ -450,8 +450,40 @@ func (r *Repository) CreateTx(ctx context.Context, tx pgx.Tx, product ProductWri
 	if err := insertAttributeValues(ctx, tx, id, product); err != nil {
 		return pgtype.UUID{}, err
 	}
+	if err := insertSpecifications(ctx, tx, id, product); err != nil {
+		return pgtype.UUID{}, err
+	}
 
 	return publicID, nil
+}
+
+// insertSpecifications crea definiciones de ficha si son nuevas y guarda todos
+// sus valores para que Product API y el frontend puedan mostrarlos completos.
+func insertSpecifications(ctx context.Context, tx pgx.Tx, productID int32, product ProductWrite) error {
+	for name, value := range product.Specifications {
+		name = strings.TrimSpace(name)
+		value = strings.TrimSpace(value)
+		if name == "" || value == "" || product.CategoryID == 0 {
+			continue
+		}
+		var specificationID int32
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO product_category_specification
+				(category_id, name, data_type, required, comparable, display_order)
+			VALUES ($1, $2, 'string', FALSE, FALSE, 0)
+			ON CONFLICT (category_id, name) DO UPDATE SET name = EXCLUDED.name
+			RETURNING id`, product.CategoryID, name).Scan(&specificationID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO product_specification_value (product_id, specification_id, value)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (product_id, specification_id) DO UPDATE SET value = EXCLUDED.value`,
+			productID, specificationID, value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Update reemplaza datos y atributos de un producto activo, o ErrNotFound.

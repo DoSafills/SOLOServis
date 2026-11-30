@@ -97,11 +97,12 @@ class DetailResult:
 
     external_id: str | None = None
     values: dict[str, Any] = field(default_factory=dict)
+    specifications: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
     @property
     def empty(self) -> bool:
-        return not self.values
+        return not self.values and not self.specifications
 
 
 _PRODUCT_ATTRS = {
@@ -246,6 +247,7 @@ def extract_detail(
     return DetailResult(
         external_id=external_id,
         values=values,
+        specifications=properties,
         warnings=[f"detail page {page_url}: {reason}" for reason in _unique(reasons)],
     )
 

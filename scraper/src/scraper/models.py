@@ -269,6 +269,7 @@ class Product:
     description: str | None = None
     image_url: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
+    specifications: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -284,6 +285,8 @@ class Product:
             payload["attributes"] = {
                 key: _json_value(value) for key, value in sorted(self.attributes.items())
             }
+        if self.specifications:
+            payload["specifications"] = dict(sorted(self.specifications.items()))
         return _compact(payload)
 
 

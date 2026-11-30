@@ -52,15 +52,16 @@ type WriteCategory struct {
 
 // ProductWrite son los datos validados de un alta o edición.
 type ProductWrite struct {
-	CategoryID  int32
-	CategoryRef *int32
-	BrandID     *int32
-	Name        string
-	Model       string
-	SKU         string
-	Description string
-	ImageURL    string // solo en creación
-	Attributes  []categories.Value
+	CategoryID     int32
+	CategoryRef    *int32
+	BrandID        *int32
+	Name           string
+	Model          string
+	SKU            string
+	Description    string
+	ImageURL       string // solo en creación
+	Attributes     []categories.Value
+	Specifications map[string]string
 }
 
 // Store es lo que el handler necesita de la capa de datos; *Repository la

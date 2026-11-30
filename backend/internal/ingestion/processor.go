@@ -636,7 +636,8 @@ func (p *Processor) createProduct(
 	write := products.ProductWrite{
 		CategoryID: *category.CategoryID, CategoryRef: category.ID, Name: item.Name,
 		Model: item.Model, SKU: item.SKU, Description: item.Description, ImageURL: item.ImageURL,
-		Attributes: values,
+		Attributes:     values,
+		Specifications: item.Specifications,
 	}
 	if item.Brand != "" {
 		brandID, err := p.runs.EnsureBrandTx(ctx, tx, item.Brand)

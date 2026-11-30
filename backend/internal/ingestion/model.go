@@ -244,14 +244,15 @@ type Item struct {
 // ItemProduct identifica el producto (sku, o marca + modelo) y trae lo
 // necesario para crearlo si no existe.
 type ItemProduct struct {
-	SKU          string                     `json:"sku"`
-	Name         string                     `json:"name"`
-	Brand        string                     `json:"brand"`
-	Model        string                     `json:"model"`
-	CategorySlug string                     `json:"categorySlug"`
-	Description  string                     `json:"description"`
-	ImageURL     string                     `json:"imageUrl"`
-	Attributes   map[string]json.RawMessage `json:"attributes"`
+	SKU            string                     `json:"sku"`
+	Name           string                     `json:"name"`
+	Brand          string                     `json:"brand"`
+	Model          string                     `json:"model"`
+	CategorySlug   string                     `json:"categorySlug"`
+	Description    string                     `json:"description"`
+	ImageURL       string                     `json:"imageUrl"`
+	Attributes     map[string]json.RawMessage `json:"attributes"`
+	Specifications map[string]string          `json:"specifications"`
 }
 
 // ItemResult es el resultado de un ítem del lote.
