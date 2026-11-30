@@ -103,12 +103,30 @@ class Pagination:
 
 @dataclass(frozen=True, slots=True)
 class Listing:
-    """The entry point of a store and how to walk it."""
+    """The entry point of a store and how to walk it.
+
+    Un spec con varias categorías declara una tupla de listados: cada uno trae
+    su propia categoría del catálogo y, cuando difiere, sus propios campos. Así
+    se evita un archivo por tienda y categoría, que el cargador rechazaría por
+    reglas de ``match`` solapadas.
+    """
 
     url: str
     root: str | None = None
     pagination: Pagination = field(default_factory=Pagination)
     allow_empty: bool = False
+    #: Nombre corto del listado (la categoría), para los contadores de la corrida.
+    label: str | None = None
+    #: Slug de categoría que reciben los ítems de este listado.
+    category_slug: str | None = None
+    #: Campos propios del listado; pisan a los del ítem cuando repiten ruta.
+    fields: tuple[FieldSpec, ...] = ()
+    #: Rutas que este listado exige, además de las de ``rules.rejectIfMissing``.
+    reject_if_missing: tuple[str, ...] = ()
+    #: Regex que debe cumplir ``product.name`` para aceptar la tarjeta.
+    require_name: str | None = None
+    #: Tope de páginas de detalle para este listado (el global sigue siendo techo).
+    max_detail_pages: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,8 +134,19 @@ class ValueSpec:
     """Where a value comes from: a selector, an attribute, a constant or a template."""
 
     selector: str | None = None
-    mode: str = "text"  # text | attr | html | list
+    mode: str = "text"  # text | attr | html | list | jsonld
     attribute: str | None = None
+    #: Ruta dentro del JSON-LD de la página (solo con ``mode="jsonld"``), por
+    #: ejemplo ``description`` o ``offers.0.price``.
+    value_path: str | None = None
+    #: Alternativas en orden: se usa la primera que devuelva texto. Cada una es
+    #: un ``ValueSpec`` que solo declara de dónde leer (selector, modo, atributo).
+    fallback: tuple[ValueSpec, ...] = ()
+    #: Traducción del texto ya extraído (por ejemplo ``UHD`` -> ``4K``). Se
+    #: aplica después del ``regex`` y antes de la coerción: así un enum del
+    #: catálogo recibe solo valores de su lista y, si el texto no está mapeado,
+    #: el campo queda vacío en vez de enviar algo inválido.
+    map_values: dict[str, str] | None = None
     transform: str | None = None
     regex: str | None = None
     value: Any = None
@@ -203,6 +232,9 @@ class StoreSpec:
     reject_if_missing: tuple[str, ...] = ()
     crawl: CrawlRules | None = None
     detail: DetailSpec | None = None
+    #: Listados por categoría (schema 1.3). Vacío en los specs de un solo
+    #: listado, que siguen usando ``listing``.
+    listings: tuple[Listing, ...] = ()
     #: ``product`` (por defecto) o ``service``. Un spec de servicio declara el
     #: proveedor y campos ``service.*``; no usa ``storeId``.
     target_type: str = TARGET_PRODUCT
@@ -217,6 +249,16 @@ class StoreSpec:
                 return spec
         return None
 
+    @property
+    def all_listings(self) -> tuple[Listing, ...]:
+        """Listados de la corrida: ``listings`` o, si no hay, el ``listing`` único.
+
+        Centraliza la compatibilidad: un spec de una sola categoría (schema
+        1.0-1.2) sigue funcionando sin cambios y el pipeline recorre siempre
+        una tupla.
+        """
+        return self.listings or (self.listing,)
+
     def snapshot(self) -> dict[str, Any]:
         """The exact spec that produced a run, ready for ``run.json``."""
         return {
@@ -230,6 +272,10 @@ class StoreSpec:
             "path": str(self.path) if self.path else None,
             "crawl": self.crawl is not None,
             "detail": self.detail is not None,
+            "listings": [
+                listing.label or listing.category_slug or listing.url
+                for listing in self.all_listings
+            ],
         }
 
 

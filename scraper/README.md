@@ -177,8 +177,8 @@ one used by the pipeline tests.
 
 | Store | Listing | Access | Notes |
 | --- | --- | --- | --- |
-| `ripley-cl` | `https://simple.ripley.cl/search/refrigerador` | Works | `storeId = 4`. One listing page returns ~57 items |
-| `falabella-cl` | `https://www.falabella.com/falabella-cl` | Works | `storeId = 1`. `href` is injected by JavaScript and most cards ship an image skeleton: the spec reads the URL and the image from the page JSON-LD (§4.9) |
+| `ripley-cl` | `https://simple.ripley.cl/search/<término>` | Works | `storeId = 4`. One listing page returns ~57 items. Desde el schema 1.3 recorre 19 categorías en una sola corrida (§4.1.2) |
+| `falabella-cl` | `https://www.falabella.com/falabella-cl` | Works | `storeId = 1`. `href` is injected by JavaScript and most cards ship an image skeleton: the spec reads the URL and the image from the page JSON-LD (§4.9). Recorre las mismas 19 categorías (§4.1.2) |
 | `mercadolibre-cl` | `https://www.mercadolibre.cl` | **Blocked** | `storeId = 6`. Redirects automated traffic to `/gz/account-verification`; its runs fail without affecting the other stores |
 
 A real run is the acceptance test:
@@ -234,7 +234,7 @@ a load error, never a silently ignored selector.
 
 | Key | Required | Rule |
 | --- | --- | --- |
-| `schemaVersion` | yes | `"1.0"`, `"1.1"` or `"1.2"`. `target`/`provider` and the service contract require `"1.2"`. |
+| `schemaVersion` | yes | `"1.0"`, `"1.1"`, `"1.2"` o `"1.3"`. `target`/`provider` y el contrato de servicio requieren `"1.2"`; `listings` requiere `"1.3"`. |
 | `target` | no | `"product"` (default) or `"service"`; elige las rutas de campos permitidas. |
 | `store.slug` | yes | `^[a-z0-9][a-z0-9-]{0,63}$`, unique. |
 | `store.name` | yes | Human label, also `DATA_SOURCE.name`. |
@@ -249,6 +249,7 @@ a load error, never a silently ignored selector.
 | `listing.root` | no | CSS selector for one card. Omit for a single-item page. |
 | `listing.pagination` | no | `mode: none` by default. |
 | `listing.allowEmpty` | no | `false`: an empty first page fails the run. |
+| `listings` | no | Array de listados por categoría (§4.1.2). Excluyente con `listing`; requiere `"1.3"`. |
 | `item.externalId` | no | `ValueSpec`; a selector or an attribute. |
 | `item.externalUrl` | no | `ValueSpec`; selector, attribute or template. Required unless a supplement targets it. |
 | `item.fields` | yes | Contract paths → field specs (§4.3). |
@@ -291,6 +292,92 @@ Los specs de servicio publicados son `entel-cl`, `movistar-cl` y `gtd-cl`;
 Si el proveedor publica varios planes en una sola URL, el `externalId` es la
 identidad: el backend no distingue dos planes por la misma URL.
 
+### 4.1.2 Listings por categoría (schema 1.3)
+
+Un spec con `listings` recorre varias categorías en **una sola corrida**, una
+entrada por búsqueda. La categoría del catálogo (`categorySlug`) deja de ser una
+constante del ítem y pasa a ser propiedad del listado; los atributos también se
+declaran por listado, porque cada categoría exige los suyos.
+
+```json
+"listings": [
+  {
+    "label": "notebooks",
+    "url": "https://simple.ripley.cl/search/notebook",
+    "root": "a.product-link",
+    "categorySlug": "notebooks",
+    "pagination": { "mode": "next-link", "selector": "a[rel=\"next\"]", "maxPages": 3 },
+    "fields": {
+      "product.attributes.memoria_ram_gb": {
+        "selector": ".product-item--name",
+        "regex": "(\\d{1,3})\\s*GB(?:\\s*RAM|\\s*DDR\\d|\\b(?=\\s+\\d{2,4}\\s*GB\\s*(?:SSD|HDD|EMMC|NVME)))",
+        "type": "integer"
+      },
+      "product.attributes.almacenamiento_gb": {
+        "selector": ".product-item--name",
+        "regex": "(\\d{2,4})\\s*(?:GB\\s*)?(?:SSD|HDD|EMMC|NVME|UFS|M\\.2)",
+        "type": "integer"
+      },
+      "product.attributes.pantalla_pulgadas": {
+        "selector": ".product-item--name",
+        "regex": "\\b(1[0-9](?:[.,]\\d)?|[2-9][0-9](?:[.,]\\d)?)\\s*(?:(?:”|''|'|\"|PULG(?:ADAS)?)|(?=\\s*(?:$|\\+|FHD|QHD|UHD|HD|2K|4K|TOUCH|T[ÁA]CTIL|W11|WINDOWS)))",
+        "type": "decimal"
+      }
+    },
+    "rejectIfMissing": [
+      "product.attributes.memoria_ram_gb",
+      "product.attributes.almacenamiento_gb",
+      "product.attributes.pantalla_pulgadas"
+    ],
+    "maxDetailPages": 40
+  },
+  {
+    "label": "gaming",
+    "url": "https://simple.ripley.cl/search/consola+gaming",
+    "root": "a.product-link",
+    "categorySlug": "gaming",
+    "requireName": "(?i)consola|playstation|ps5|xbox|nintendo|switch|joystick|gamer|gaming",
+    "maxDetailPages": 24
+  }
+]
+```
+
+| Key | Required | Rule |
+| --- | --- | --- |
+| `label` | no | Nombre único del listado en los contadores; por defecto, la URL. |
+| `url` | yes | Búsqueda de esa categoría. |
+| `root` | no | Selector de una tarjeta; hereda el del spec si el listado no lo declara. |
+| `pagination` | no | Igual que `listing.pagination`, con su propio tope de páginas. |
+| `allowEmpty` | no | `false` por defecto. |
+| `categorySlug` | no | Se asigna a todos los ítems del listado. Sin él manda `product.categorySlug` del ítem. |
+| `fields` | no | Campos propios; pisan al del ítem con la misma ruta y los nuevos se suman. |
+| `rejectIfMissing` | no | Rutas que, faltando, descartan la tarjeta de **este** listado. |
+| `requireName` | no | Regex que debe cumplir `product.name`; descarta resultados basura de una búsqueda amplia. |
+| `maxDetailPages` | no | Tope de fichas de detalle para este listado; el global (`SCRAPER_MAX_CRAWL_PAGES`) sigue siendo techo. |
+
+Reglas de carga:
+
+* `listing` y `listings` son mutuamente excluyentes y cada uno exige la versión
+  que lo introdujo (`1.3` para `listings`).
+* Cada listado necesita un `label` distinto y ningún `categorySlug` se repite.
+* Los campos del listado usan las mismas reglas que los del ítem (§4.3), así que
+  aceptan `regex`, `map`, `decimal` y `fallback`.
+* Si un listado falla, la corrida sigue con los demás y deja un aviso; solo
+  falla entera cuando fallan todos (§4.6).
+
+Ripley y Falabella publican 19 listados: refrigeradores, lavadoras, cocina,
+climatización, limpieza del hogar, cuidado personal, sofás, mesas de comedor,
+mesitas de noche, camas, closets y armarios, decoración, notebooks, computadores
+de escritorio, accesorios de computación, televisores, audio, celulares y
+gaming. Solo `refrigeradores`, `notebooks` y `televisores` tienen atributos
+definidos en `category_attributes`; las demás categorías se envían sin
+atributos porque la Ingestion API rechaza los campos que no están definidos.
+
+En notebooks, `almacenamiento_gb` se lee cuando el nombre lo publica en GB: un
+`1TB SSD` no se convierte (el motor no multiplica unidades) y la tarjeta se
+descarta porque el atributo es obligatorio. Es una limitación conocida, no un
+error del spec.
+
 ### 4.2 Reading a value (`ValueSpec`)
 
 A value comes from exactly one of:
@@ -304,18 +391,23 @@ A value comes from exactly one of:
 | `{"attribute": "data-id"}` | Attribute of the card itself (no selector). |
 | `{"value": "CLP"}` | Constant. |
 | `{"template": "https://…/product/{externalId}"}` | Built from already-read values. |
+| `{"mode": "jsonld", "valuePath": "description"}` | Field of the page's JSON-LD `Product` (detail only). |
 
 Rules enforced at load time:
 
-* `selector`, `value` and `template` are mutually exclusive.
+* `selector`, `value`, `template` and `valuePath` are mutually exclusive.
+* `mode: "jsonld"` requires `valuePath` and is only valid under `detail`.
 * `attribute` implies `mode: "attr"`; `mode: "attr"` requires `attribute`.
 * A constant or template cannot also declare `mode`/`attribute`.
 * Templates may reference `{externalId}` and **non-template** field paths.
   Chaining templates is rejected, which makes cycles impossible.
 * `externalId` cannot be a template.
 
-Transforms (`transform`): `trim`, `collapse_ws`, `lower`, `upper`, `slugify`,
-`absolute_url`. They run on the raw string before type coercion.
+Transforms (`transform`): `trim`, `collapse_ws`, `strip_promo_edges`, `lower`,
+`upper`, `slugify`, `absolute_url`, `strip_tags`. They run on the raw string
+before type coercion. `strip_tags` desescapa entidades HTML (hasta dos niveles),
+quita las etiquetas y colapsa el resultado a una línea: es lo que hace legible
+la descripción de Falabella, que viene publicada como `&lt;p&gt;…`.
 
 `regex` (optional, only for values read from the page) keeps the part of the
 text that matches, after the transform and before type coercion: the first
@@ -334,6 +426,23 @@ required category attribute is read out of a product name:
 `"REFRIGERADOR SIDE BY SIDE 664 LITROS"` becomes `664`. A constant, a template
 or `mode: "list"` cannot declare `regex`, and an invalid pattern is rejected at
 load time.
+
+`map` (optional, object of text → text) translates the value after the `regex`
+and before type coercion, ignoring case. Es lo que permite enviar el enum exacto
+que exige el catálogo:
+
+```json
+"product.attributes.resolucion": {
+  "selector": ".pod-details .copy2.primary",
+  "regex": "(8K|4K|UHD|FULL ?HD|FHD|HD)\\b",
+  "type": "string",
+  "map": { "8k": "8K", "4k": "4K", "uhd": "4K", "full hd": "Full HD", "fhd": "Full HD", "hd": "HD" }
+}
+```
+
+Un texto sin traducción deja el campo vacío (no envía un valor inválido); si el
+campo es obligatorio, la tarjeta se descarta con la razón. Las claves y los
+valores deben ser texto no vacío.
 
 ### 4.3 Fields
 
@@ -365,6 +474,7 @@ Each field declares a `type`:
 | `string` | NFC-normalized text with collapsed whitespace; case and accents are preserved. |
 | `money` | Decimal, quantized to two places, serialized as `"549990.00"`. |
 | `integer` | Whole number; a fractional value is an error. |
+| `decimal` | Non-negative number serialized as JSON (for example `55.6`); it is what an attribute such as screen inches expects. |
 | `boolean` | Spanish/English availability words; `últimas unidades` means available. |
 | `url` | Absolute `http(s)` URL, resolved against the page. |
 | `slug` | `^[a-z0-9-]{1,64}$`. |
@@ -375,7 +485,8 @@ Optional keys per field: `required` (default `false`), `default`, `currency`
 Hard contract requirements (rejected at load time if absent):
 
 * Producto: `product.name` and `offer.price` must exist and set `"required": true`;
-  `product.categorySlug` must exist.
+  `product.categorySlug` must exist, salvo que todos los `listings` declaren su
+  propio `categorySlug` (§4.1.2).
 * Servicio: `service.name` and `offer.price` must exist and set
   `"required": true`; `service.categorySlug` must exist.
 * `externalUrl` must be declared (in both targets).
@@ -462,7 +573,10 @@ Rules that are always enforced:
    common detail-page case.
 
 If `detail` is declared without `crawl`, the crawler visits item URLs at depth
-1 and extracts detail fields; it does not discover any other link.
+1 and extracts detail fields; it does not discover any other link. En un spec
+con `listings`, el tope de fichas es `maxDetailPages` del listado (§4.1.2): una
+categoría no se come el presupuesto de las demás, y si el recorrido se trunca la
+corrida queda marcada como incompleta para que el catálogo no borre productos.
 
 ### 4.7 Detail pages (`detail`)
 

@@ -28,6 +28,19 @@ def read_value(node: Selector, spec: ValueSpec, page_url: str) -> tuple[Any, str
     Returns ``(raw_value, error)``. ``raw_value`` is a string, a list of
     strings, or ``None`` when the selector matched nothing.
     """
+    # Alternativas: la primera que devuelva texto gana. Un modo lista dentro de
+    # un respaldo se une con espacios: el autor ya declaró que sirve cualquiera.
+    if spec.fallback:
+        for option in spec.fallback:
+            value, error = read_value(node, option, page_url)
+            if error:
+                return None, error
+            if isinstance(value, list):
+                value = " ".join(str(entry) for entry in value if str(entry).strip())
+            if value is not None and str(value).strip():
+                return value, None
+        return None, None
+
     if spec.value is not None:
         return spec.value, None
     if spec.template is not None:
@@ -38,21 +51,24 @@ def read_value(node: Selector, spec: ValueSpec, page_url: str) -> tuple[Any, str
         elements = select(node, spec.selector)
         if not elements:
             return None, None
-        target = elements[0]
     else:
         elements = [node]
-        target = node
 
     if spec.mode == "attr":
         if not spec.attribute:
             return None, "mode 'attr' without an attribute"
-        return target.attrib.get(spec.attribute), None
+        return elements[0].attrib.get(spec.attribute), None
     if spec.mode == "html":
-        return target.html_content, None
+        return elements[0].html_content, None
     if spec.mode == "list":
         return [
-            _text(element) for element in (elements if spec.selector else [target])
+            _text(element) for element in (elements if spec.selector else [node])
         ], None
+    # Modo texto: se toma el primer nodo CON texto. Ripley publica la ficha con
+    # <p> vacíos antes del párrafo real (`.description-container p` matchea
+    # cuatro y solo el segundo trae la descripción), así que quedarse con el
+    # primero devolvía vacío. Un nodo sin texto no es un valor.
+    target = next((element for element in elements if _text(element).strip()), elements[0])
     return _text(target), None
 
 

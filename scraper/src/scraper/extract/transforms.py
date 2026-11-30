@@ -8,6 +8,7 @@ costs the field or the whole item.
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
@@ -282,6 +283,18 @@ def _resolve_separator(text: str, separator: str) -> str:
     return text.replace(separator, ".") if separator == "," else text
 
 
+def strip_tags(text: str) -> str:
+    """Unescape HTML entities, drop tags and collapse the result to one line.
+
+    Las tiendas publican descripciones como HTML escapado dos veces
+    (``&amp;lt;p&amp;gt;`` en el JSON-LD), así que se desescapa hasta dos veces
+    y se quitan las etiquetas. Es lo que hace legible el texto en la ficha.
+    """
+    unescaped = html.unescape(html.unescape(text))
+    without_tags = re.sub(r"<[^>]+>", " ", unescaped)
+    return " ".join(without_tags.split())
+
+
 def apply_transform(text: str, transform: str | None, page_url: str) -> str:
     """Apply the spec-level transform before type coercion."""
     if not transform:
@@ -300,6 +313,8 @@ def apply_transform(text: str, transform: str | None, page_url: str) -> str:
         return slugify(text)
     if transform == "absolute_url":
         return normalize_url(text, page_url) or text
+    if transform == "strip_tags":
+        return strip_tags(text)
     raise ValueError(f"unknown transform {transform!r}")
 
 
@@ -321,6 +336,19 @@ def apply_regex(text: str, pattern: str | None) -> str:
     if match is None:
         return ""
     return match.group(1) if match.re.groups else match.group(0)
+
+
+def apply_map(text: str, mapping: dict[str, str] | None) -> str:
+    """Translate ``text`` with ``mapping`` after the regex, ignoring case.
+
+    Recibe el texto ya recortado y el diccionario del spec (claves en
+    minúsculas) y devuelve el valor del catálogo. Un texto sin traducción
+    devuelve ``""``: el campo queda vacío en vez de enviar un enum inválido, y
+    la regla de obligatoriedad decide si eso descarta el ítem.
+    """
+    if not mapping:
+        return text
+    return mapping.get(text.strip().lower(), "")
 
 
 def coerce(
@@ -360,6 +388,16 @@ def coerce(
         if value < 0:
             return None, f"negative integer {text!r}"
         return value, None
+
+    if field_type == "decimal":
+        # Atributos como pantalla_pulgadas o peso_kg son decimales en el
+        # catálogo y la API exige un número JSON, no un texto.
+        amount = _parse_number(text)
+        if amount is None:
+            return None, f"could not read {text!r} as a number"
+        if amount < 0:
+            return None, f"negative number {text!r}"
+        return float(amount), None
 
     if field_type == "boolean":
         word = collapse_ws(text).lower()

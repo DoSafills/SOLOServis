@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.3",
   "store": {
     "slug": "falabella-cl",
     "name": "Falabella Chile",
@@ -7,21 +7,341 @@
     "storeId": 1
   },
   "match": {
-    "hosts": ["www.falabella.com"],
-    "pathPrefixes": ["/falabella-cl/"]
+    "hosts": [
+      "www.falabella.com"
+    ],
+    "pathPrefixes": [
+      "/falabella-cl/"
+    ]
   },
-  "listing": {
-    "url": "https://www.falabella.com/falabella-cl/search?Ntt=refrigerador",
-    "root": "[data-pod=\"catalyst-pod\"]",
-    "pagination": {
-      "mode": "next-link",
-      "selector": "a.pagination-next",
-      "maxPages": 20
+  "listings": [
+    {
+      "label": "refrigeradores",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=refrigerador",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "refrigeradores",
+      "fields": {
+        "product.attributes.capacidad_litros": {
+          "selector": ".pod-details .copy2.primary",
+          "regex": "(\\d{2,4})\\s*(?:lts?|litros?|l)\\b",
+          "type": "integer"
+        }
+      },
+      "rejectIfMissing": [
+        "product.attributes.capacidad_litros"
+      ],
+      "maxDetailPages": 40
     },
-    "allowEmpty": false
-  },
+    {
+      "label": "lavadoras",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=lavadora",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "lavadoras",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "cocina",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=cocina",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "cocina",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "climatizacion",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=aire+acondicionado",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "climatizacion",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "limpieza-del-hogar",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=aspiradora",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "limpieza-del-hogar",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "cuidado-personal",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=secador+de+pelo",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "cuidado-personal",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "sofas",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=sillón",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "sofas",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "mesas-de-comedor",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=mesa+de+comedor",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "mesas-de-comedor",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "mesitas-de-noche",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=mesita+de+noche",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "mesitas-de-noche",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "camas",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=cama",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "camas",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "closets-y-armarios",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=closet",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "closets-y-armarios",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "decoracion",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=decoracion",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "decoracion",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "notebooks",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=notebook",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "notebooks",
+      "fields": {
+        "product.attributes.memoria_ram_gb": {
+          "selector": ".pod-details .copy2.primary",
+          "regex": "(\\d{1,3})\\s*GB(?:\\s*RAM|\\s*DDR\\d|\\b(?=\\s+(?:\\d{2,4}\\s*GB|(?:SSD|HDD|EMMC|NVME)\\s*\\d{2,4}\\s*GB)))",
+          "type": "integer"
+        },
+        "product.attributes.almacenamiento_gb": {
+          "selector": ".pod-details .copy2.primary",
+          "regex": "(\\d{2,4})\\s*(?:GB\\s*)?(?:SSD|HDD|EMMC|NVME|UFS|M\\.2)",
+          "type": "integer"
+        },
+        "product.attributes.pantalla_pulgadas": {
+          "selector": ".pod-details .copy2.primary",
+          "regex": "\\b(1[0-9](?:[.,]\\d)?|[2-9][0-9](?:[.,]\\d)?)\\s*(?:(?:”|''|'|\\\"|PULG(?:ADAS)?)|(?=\\s*(?:$|\\+|FHD|QHD|UHD|HD|2K|4K|TOUCH|T[ÁA]CTIL|W11|WINDOWS)))",
+          "type": "decimal"
+        }
+      },
+      "rejectIfMissing": [
+        "product.attributes.memoria_ram_gb",
+        "product.attributes.almacenamiento_gb",
+        "product.attributes.pantalla_pulgadas"
+      ],
+      "maxDetailPages": 40
+    },
+    {
+      "label": "computadores-de-escritorio",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=pc+escritorio",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "computadores-de-escritorio",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "accesorios-de-computacion",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=accesorio+computacion",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "accesorios-de-computacion",
+      "requireName": "(?i)mouse|teclado|monitor|webcam|mochila|funda|adaptador|hub|cargador|cable|disco|ssd|memoria|impresora|router|ups|gabinete|pad",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "televisores",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=televisor",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "televisores",
+      "fields": {
+        "product.attributes.pantalla_pulgadas": {
+          "selector": ".pod-details .copy2.primary",
+          "regex": "\\b(1[0-9](?:[.,]\\d)?|[2-9][0-9](?:[.,]\\d)?)\\s*(?:(?:”|''|'|\\\"|PULG(?:ADAS)?)|(?=\\s*(?:$|\\+|FHD|QHD|UHD|HD|2K|4K|TOUCH|T[ÁA]CTIL|W11|WINDOWS)))",
+          "type": "decimal"
+        },
+        "product.attributes.resolucion": {
+          "type": "string",
+          "selector": ".pod-details .copy2.primary",
+          "regex": "(8K|4K|UHD|FULL ?HD|FHD|HD)\\b",
+          "map": {
+            "8k": "8K",
+            "4k": "4K",
+            "uhd": "4K",
+            "full hd": "Full HD",
+            "fhd": "Full HD",
+            "hd": "HD"
+          }
+        }
+      },
+      "rejectIfMissing": [
+        "product.attributes.pantalla_pulgadas",
+        "product.attributes.resolucion"
+      ],
+      "maxDetailPages": 40
+    },
+    {
+      "label": "audio",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=parlante",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "audio",
+      "requireName": "(?i)parlante|audio|audífono|audifono|auricular|soundbar|barra de sonido",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "celulares",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=celular",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "celulares",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "gaming",
+      "url": "https://www.falabella.com/falabella-cl/search?Ntt=consola+gaming",
+      "root": "[data-pod=\"catalyst-pod\"]",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a.pagination-next",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "gaming",
+      "requireName": "(?i)consola|playstation|ps5|xbox|nintendo|switch|joystick|gamer|gaming|realidad virtual|oculus",
+      "maxDetailPages": 24
+    }
+  ],
   "item": {
-    "externalId": { "attribute": "data-key" },
+    "externalId": {
+      "attribute": "data-key"
+    },
+    "supplements": {
+      "externalUrl": {
+        "from": "jsonld",
+        "matchBy": {
+          "attribute": "data-key"
+        },
+        "valuePath": "url"
+      },
+      "product.imageUrl": {
+        "from": "jsonld",
+        "matchBy": {
+          "attribute": "data-key"
+        },
+        "valuePath": "image"
+      }
+    },
     "fields": {
       "product.name": {
         "selector": ".pod-details .copy2.primary",
@@ -40,8 +360,6 @@
         "type": "url",
         "transform": "absolute_url"
       },
-      "product.categorySlug": { "value": "refrigeradores", "type": "slug" },
-      "product.attributes.capacidad_litros": { "selector": ".pod-details .copy2.primary", "regex": "(\\d{2,4})\\s*(?:lts?|litros?|l)\\b", "type": "integer" },
       "offer.price": {
         "selector": ".pod-summary .prices li.prices-0 span",
         "type": "money",
@@ -53,24 +371,18 @@
         "type": "money",
         "currency": "CLP"
       },
-      "offer.currency": { "value": "CLP", "type": "string" },
-      "offer.condition": { "value": "new", "type": "string" },
+      "offer.currency": {
+        "value": "CLP",
+        "type": "string"
+      },
+      "offer.condition": {
+        "value": "new",
+        "type": "string"
+      },
       "offer.available": {
         "selector": ".pod-summary .availability",
         "type": "boolean",
         "default": true
-      }
-    },
-    "supplements": {
-      "externalUrl": {
-        "from": "jsonld",
-        "matchBy": { "attribute": "data-key" },
-        "valuePath": "url"
-      },
-      "product.imageUrl": {
-        "from": "jsonld",
-        "matchBy": { "attribute": "data-key" },
-        "valuePath": "image"
       }
     }
   },
@@ -80,8 +392,17 @@
       "externalId",
       "externalUrl",
       "product.name",
-      "offer.price",
-      "product.attributes.capacidad_litros"
+      "offer.price"
     ]
+  },
+  "detail": {
+    "fields": {
+      "product.description": {
+        "type": "string",
+        "mode": "jsonld",
+        "valuePath": "description",
+        "transform": "strip_tags"
+      }
+    }
   }
 }

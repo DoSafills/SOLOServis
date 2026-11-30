@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.1",
+  "schemaVersion": "1.3",
   "store": {
     "slug": "ripley-cl",
     "name": "Ripley Chile",
@@ -7,22 +7,329 @@
     "storeId": 4
   },
   "match": {
-    "hosts": ["simple.ripley.cl"],
-    "pathPrefixes": ["/"]
+    "hosts": [
+      "simple.ripley.cl"
+    ],
+    "pathPrefixes": [
+      "/"
+    ]
   },
-  "listing": {
-    "url": "https://simple.ripley.cl/search/refrigerador",
-    "root": "a.product-link",
-    "pagination": {
-      "mode": "next-link",
-      "selector": "a[rel=\"next\"]",
-      "maxPages": 20
+  "listings": [
+    {
+      "label": "refrigeradores",
+      "url": "https://simple.ripley.cl/search/refrigerador",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "refrigeradores",
+      "fields": {
+        "product.attributes.capacidad_litros": {
+          "selector": ".product-item--name",
+          "regex": "(\\d{2,4})\\s*(?:lts?|litros?|l)\\b",
+          "type": "integer"
+        }
+      },
+      "rejectIfMissing": [
+        "product.attributes.capacidad_litros"
+      ],
+      "maxDetailPages": 40
     },
-    "allowEmpty": false
-  },
+    {
+      "label": "lavadoras",
+      "url": "https://simple.ripley.cl/search/lavadora",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "lavadoras",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "cocina",
+      "url": "https://simple.ripley.cl/search/cocina",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "cocina",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "climatizacion",
+      "url": "https://simple.ripley.cl/search/aire+acondicionado",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "climatizacion",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "limpieza-del-hogar",
+      "url": "https://simple.ripley.cl/search/aspiradora",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "limpieza-del-hogar",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "cuidado-personal",
+      "url": "https://simple.ripley.cl/search/secador+de+pelo",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "cuidado-personal",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "sofas",
+      "url": "https://simple.ripley.cl/search/sofa",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "sofas",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "mesas-de-comedor",
+      "url": "https://simple.ripley.cl/search/mesa+de+comedor",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "mesas-de-comedor",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "mesitas-de-noche",
+      "url": "https://simple.ripley.cl/search/mesa+de+noche",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "mesitas-de-noche",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "camas",
+      "url": "https://simple.ripley.cl/search/cama",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "camas",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "closets-y-armarios",
+      "url": "https://simple.ripley.cl/search/closet",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "closets-y-armarios",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "decoracion",
+      "url": "https://simple.ripley.cl/search/decoracion",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "decoracion",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "notebooks",
+      "url": "https://simple.ripley.cl/search/notebook",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "notebooks",
+      "fields": {
+        "product.attributes.memoria_ram_gb": {
+          "selector": ".product-item--name",
+          "regex": "(\\d{1,3})\\s*GB(?:\\s*RAM|\\s*DDR\\d|\\b(?=\\s+(?:\\d{2,4}\\s*GB|(?:SSD|HDD|EMMC|NVME)\\s*\\d{2,4}\\s*GB)))",
+          "type": "integer"
+        },
+        "product.attributes.almacenamiento_gb": {
+          "selector": ".product-item--name",
+          "regex": "(\\d{2,4})\\s*(?:GB\\s*)?(?:SSD|HDD|EMMC|NVME|UFS|M\\.2)",
+          "type": "integer"
+        },
+        "product.attributes.pantalla_pulgadas": {
+          "selector": ".product-item--name",
+          "regex": "\\b(1[0-9](?:[.,]\\d)?|[2-9][0-9](?:[.,]\\d)?)\\s*(?:(?:”|''|'|\\\"|PULG(?:ADAS)?)|(?=\\s*(?:$|\\+|FHD|QHD|UHD|HD|2K|4K|TOUCH|T[ÁA]CTIL|W11|WINDOWS)))",
+          "type": "decimal"
+        }
+      },
+      "rejectIfMissing": [
+        "product.attributes.memoria_ram_gb",
+        "product.attributes.almacenamiento_gb",
+        "product.attributes.pantalla_pulgadas"
+      ],
+      "maxDetailPages": 40
+    },
+    {
+      "label": "computadores-de-escritorio",
+      "url": "https://simple.ripley.cl/search/computador+de+escritorio",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "computadores-de-escritorio",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "accesorios-de-computacion",
+      "url": "https://simple.ripley.cl/search/accesorio+computacion",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "accesorios-de-computacion",
+      "requireName": "(?i)mouse|teclado|monitor|webcam|mochila|funda|adaptador|hub|cargador|cable|disco|ssd|memoria|impresora|router|ups|gabinete|pad",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "televisores",
+      "url": "https://simple.ripley.cl/search/televisor",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "televisores",
+      "fields": {
+        "product.attributes.pantalla_pulgadas": {
+          "selector": ".product-item--name",
+          "regex": "\\b(1[0-9](?:[.,]\\d)?|[2-9][0-9](?:[.,]\\d)?)\\s*(?:(?:”|''|'|\\\"|PULG(?:ADAS)?)|(?=\\s*(?:$|\\+|FHD|QHD|UHD|HD|2K|4K|TOUCH|T[ÁA]CTIL|W11|WINDOWS)))",
+          "type": "decimal"
+        },
+        "product.attributes.resolucion": {
+          "type": "string",
+          "selector": ".product-item--name",
+          "regex": "(8K|4K|UHD|FULL ?HD|FHD|HD)\\b",
+          "map": {
+            "8k": "8K",
+            "4k": "4K",
+            "uhd": "4K",
+            "full hd": "Full HD",
+            "fhd": "Full HD",
+            "hd": "HD"
+          }
+        }
+      },
+      "rejectIfMissing": [
+        "product.attributes.pantalla_pulgadas",
+        "product.attributes.resolucion"
+      ],
+      "maxDetailPages": 40
+    },
+    {
+      "label": "audio",
+      "url": "https://simple.ripley.cl/search/parlante",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "audio",
+      "requireName": "(?i)parlante|audio|audífono|audifono|auricular|soundbar|barra de sonido",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "celulares",
+      "url": "https://simple.ripley.cl/search/celular",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "celulares",
+      "maxDetailPages": 24
+    },
+    {
+      "label": "gaming",
+      "url": "https://simple.ripley.cl/search/consola+gaming",
+      "root": "a.product-link",
+      "pagination": {
+        "mode": "next-link",
+        "selector": "a[rel=\"next\"]",
+        "maxPages": 3
+      },
+      "allowEmpty": false,
+      "categorySlug": "gaming",
+      "requireName": "(?i)consola|playstation|ps5|xbox|nintendo|switch|joystick|gamer|gaming|realidad virtual|oculus",
+      "maxDetailPages": 24
+    }
+  ],
   "item": {
-    "externalId": { "attribute": "data-id" },
-    "externalUrl": { "attribute": "href", "transform": "absolute_url" },
+    "externalId": {
+      "attribute": "data-id"
+    },
+    "externalUrl": {
+      "attribute": "href",
+      "transform": "absolute_url"
+    },
     "fields": {
       "product.name": {
         "selector": ".product-item--name",
@@ -41,8 +348,6 @@
         "type": "url",
         "transform": "absolute_url"
       },
-      "product.categorySlug": { "value": "refrigeradores", "type": "slug" },
-      "product.attributes.capacidad_litros": { "selector": ".product-item--name", "regex": "(\\d{2,4})\\s*(?:lts?|litros?|l)\\b", "type": "integer" },
       "offer.price": {
         "selector": ".product-price-price",
         "type": "money",
@@ -54,8 +359,14 @@
         "type": "money",
         "currency": "CLP"
       },
-      "offer.currency": { "value": "CLP", "type": "string" },
-      "offer.condition": { "value": "new", "type": "string" },
+      "offer.currency": {
+        "value": "CLP",
+        "type": "string"
+      },
+      "offer.condition": {
+        "value": "new",
+        "type": "string"
+      },
       "offer.available": {
         "selector": ".product-item--availability",
         "type": "boolean",
@@ -68,16 +379,22 @@
     "rejectIfMissing": [
       "externalUrl",
       "product.name",
-      "offer.price",
-      "product.attributes.capacidad_litros"
+      "offer.price"
     ]
   },
   "detail": {
     "fields": {
       "product.description": {
-        "selector": ".description-container p",
         "type": "string",
-        "transform": "collapse_ws"
+        "transform": "collapse_ws",
+        "fallback": [
+          {
+            "selector": ".description-container p"
+          },
+          {
+            "selector": "ul.short-description-list"
+          }
+        ]
       }
     }
   }

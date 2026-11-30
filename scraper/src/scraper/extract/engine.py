@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any
 
 from scrapling import Selector
 
 from scraper.errors import ExtractionError
 from scraper.extract.fields import read_value, select
-from scraper.extract.jsonld import build_index, match_key, value_at
+from scraper.extract.jsonld import build_index, match_key, product_entity, value_at
 from scraper.extract.transforms import (
+    apply_map,
     apply_regex,
     apply_transform,
     coerce,
@@ -29,6 +31,7 @@ from scraper.models import (
     TARGET_SERVICE,
     FieldSpec,
     Item,
+    Listing,
     Offer,
     Product,
     Provenance,
@@ -163,10 +166,23 @@ def extract_detail(
         if detail.external_id is not None
         else None
     )
+    # El JSON-LD de la ficha se lee una vez, no por campo (TAL-254).
+    entity = (
+        product_entity(html)
+        if any(field.source.mode == "jsonld" for field in detail.fields)
+        else None
+    )
 
     values: dict[str, Any] = {}
     for field_spec in detail.fields:
         if field_spec.source.template is not None:
+            continue
+        if field_spec.source.mode == "jsonld":
+            value = _read_jsonld_field(field_spec, entity, page_url, reasons)
+            if value is not None:
+                values[field_spec.path] = value
+            elif field_spec.required:
+                reasons.append(f"{field_spec.path}: required detail value not found")
             continue
         value = _read_field(
             root,
@@ -279,14 +295,22 @@ def extract_page(
     run_id: int | None = None,
     config_id: int | None = None,
     scraped_at: str = "",
+    listing: Listing | None = None,
 ) -> ExtractionResult:
     """Extract every card on ``html`` using ``spec``.
 
     ``page_url`` is the URL the HTML was fetched from; it is used to absolutize
-    relative links and recorded in provenance.
+    relative links and recorded in provenance. ``listing`` es el listado de la
+    categoría que se está recorriendo: aporta su raíz, sus campos y la categoría
+    del catálogo. Sin listado se usa el primero del spec, que en un spec de una
+    sola categoría es el único.
     """
     document = Selector(html)
-    root = spec.listing.root
+    # Sin listado explícito se usa el primero del spec: en un spec de una sola
+    # categoría es el único, y en uno de varias mantiene el comportamiento
+    # anterior para quien llama sin elegir (por ejemplo, un test de extracción).
+    effective = listing if listing is not None else spec.listing
+    root = effective.root or spec.listing.root
     cards = select(document, root) if root else [document]
     result = ExtractionResult()
     if not cards:
@@ -310,12 +334,35 @@ def extract_page(
             config_id=config_id,
             scraped_at=scraped_at,
             jsonld=jsonld,
+            listing=effective,
         )
         if item is not None:
             result.items.append(item)
         elif rejected is not None:
             result.rejected.append(rejected)
     return result
+
+
+def _fields_for(spec: StoreSpec, listing: Listing | None) -> tuple[FieldSpec, ...]:
+    """Campos efectivos de un listado: los del ítem con los de la categoría encima.
+
+    Recibe el spec y el listado en curso. Cada campo del listado pisa al del
+    mismo contrato declarado en ``item.fields`` y los nuevos se agregan al
+    final, así el orden de lectura es estable y el listado no puede borrar un
+    campo compartido por error.
+    """
+    if listing is None or not listing.fields:
+        return spec.fields
+    overrides = {field.path: field for field in listing.fields}
+    merged = [overrides.pop(field.path, field) for field in spec.fields]
+    merged.extend(overrides.values())
+    return tuple(merged)
+
+
+@lru_cache(maxsize=64)
+def _name_pattern(pattern: str) -> re.Pattern[str]:
+    """Compila (una vez) el patrón de admisión por nombre de un listado."""
+    return re.compile(pattern, re.IGNORECASE)
 
 
 def _extract_card(
@@ -329,6 +376,7 @@ def _extract_card(
     config_id: int | None,
     scraped_at: str,
     jsonld: dict[str, dict[str, Any]],
+    listing: Listing | None = None,
 ) -> tuple[Item | None, RejectedItem | None]:
     """Turn one listing card into an item, or into a rejected card.
 
@@ -337,6 +385,11 @@ def _extract_card(
     ``spec.supplements``, and only then checks ``rejectIfMissing`` and
     ``validate_item``. Returns ``(item, None)`` or ``(None, rejected)``; a card
     is never half-built.
+
+    ``listing`` aporta lo propio de la categoría: sus campos (que pisan a los
+    del ítem), sus rutas obligatorias, el filtro ``requireName`` (sobre
+    ``product.name`` o ``service.name``) y el ``categorySlug`` que reciben todos
+    sus ítems.
     """
     reasons: list[str] = []
     raw: dict[str, Any] = {}
@@ -347,9 +400,15 @@ def _extract_card(
     else:
         external_url = _read_supplemented_url(card, spec, page_url, raw, jsonld, reasons)
 
+    fields = _fields_for(spec, listing)
     values: dict[str, Any] = {}
-    reject_paths = set(spec.reject_if_missing)
-    for field_spec in spec.fields:
+    required_paths: list[str] = list(spec.reject_if_missing)
+    if listing is not None:
+        required_paths.extend(
+            path for path in listing.reject_if_missing if path not in required_paths
+        )
+    reject_paths = set(required_paths)
+    for field_spec in fields:
         if field_spec.source.template is not None:
             continue
         value = _read_field(
@@ -358,7 +417,7 @@ def _extract_card(
         if value is not None:
             values[field_spec.path] = value
 
-    for field_spec in spec.fields:
+    for field_spec in fields:
         if field_spec.source.template is None:
             continue
         value = _read_field(
@@ -374,7 +433,7 @@ def _extract_card(
         if value is not None:
             values[field_spec.path] = value
 
-    for field_spec in spec.fields:
+    for field_spec in fields:
         if field_spec.path not in values and field_spec.default is not None:
             values[field_spec.path] = field_spec.default
 
@@ -382,9 +441,27 @@ def _extract_card(
         spec, card, page_url, raw, values, jsonld, reasons, reject_paths
     )
 
+    if listing is not None and listing.category_slug:
+        # La categoría la decide el listado, no una constante repetida en cada
+        # tarjeta: así una tienda cubre varias categorías sin duplicar el spec.
+        category_path = (
+            "service.categorySlug" if spec.target_type == TARGET_SERVICE else "product.categorySlug"
+        )
+        values[category_path] = listing.category_slug
+
+    if listing is not None and listing.require_name:
+        # Una búsqueda amplia puede traer artículos de otra categoría; el spec
+        # declara un patrón y la tarjeta que no lo cumple se descarta contada.
+        name = values.get("product.name") or values.get("service.name") or ""
+        if not _name_pattern(listing.require_name).search(str(name)):
+            reasons.append(
+                f"product.name: {str(name)[:60]!r} no coincide con "
+                f"listing.requireName {listing.require_name!r}"
+            )
+
     missing = [
         path
-        for path in spec.reject_if_missing
+        for path in required_paths
         if path not in {"externalId", "externalUrl"} and values.get(path) in (None, "")
     ]
     if not external_url:
@@ -561,6 +638,40 @@ def _supplement_value(
     return None
 
 
+def _read_jsonld_field(
+    field_spec: FieldSpec,
+    entity: dict[str, Any] | None,
+    page_url: str,
+    reasons: list[str],
+) -> Any:
+    """Read one ``mode: "jsonld"`` detail field from the page's Product entity.
+
+    Applies the same transform/regex/coercion pipeline as a selector field, so
+    a spec author can clean the text the same way. Returns ``None`` when the
+    page publishes no Product or the path is missing; that is not an error
+    unless the field is required.
+    """
+    if entity is None:
+        reasons.append(f"{field_spec.path}: the page publishes no JSON-LD Product")
+        return None
+    path = field_spec.source.value_path or ""
+    found = value_at(entity, path)
+    if found is None:
+        return None
+    text = str(found)
+    text = apply_regex(
+        apply_transform(text, field_spec.source.transform, page_url),
+        field_spec.source.regex,
+    )
+    if not text.strip():
+        return None
+    value, error = _coerce_field(field_spec, text, page_url)
+    if error:
+        reasons.append(f"{field_spec.path}: {error}")
+        return None
+    return value
+
+
 def _read_scalar(
     card: Selector,
     spec: ValueSpec | None,
@@ -634,6 +745,9 @@ def _read_field(
             raw[path] = value
             return [str(entry) for entry in value if str(entry).strip()]
         text = apply_regex(apply_transform(str(value), source.transform, page_url), source.regex)
+        # El mapeo va después del regex: traduce el texto extraído al valor que
+        # espera el catálogo (por ejemplo ``UHD`` -> ``4K`` en un enum).
+        text = apply_map(text, source.map_values)
         raw[path] = text
         if not text.strip():
             return None

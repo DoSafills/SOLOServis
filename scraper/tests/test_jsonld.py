@@ -92,3 +92,25 @@ def test_product_key_needs_a_product_url():
     assert product_key({"url": "https://shop.test/product/9/slug"}) == "9"
     assert product_key({"url": "https://shop.test/otra/9"}) is None
     assert product_key({}) is None
+
+
+# TAL-254: la ficha de Falabella publica la descripción en el JSON-LD porque la
+# pinta con JavaScript; el Product viene anidado bajo @graph.
+def test_product_entity_encuentra_el_product_anidado():
+    from scraper.extract.jsonld import product_entity
+
+    markup = """
+    <script type="application/ld+json">{"@type":"BreadcrumbList"}</script>
+    <script type="application/ld+json">
+      {"@graph":[{"@type":"BreadcrumbList"},{"@type":"Product","sku":"1","description":"hola"}]}
+    </script>
+    """
+    entity = product_entity(markup)
+    assert entity is not None and entity["description"] == "hola"
+
+
+def test_product_entity_sin_product_devuelve_none():
+    from scraper.extract.jsonld import product_entity
+
+    assert product_entity('<script type="application/ld+json">{"@type":"WebSite"}</script>') is None
+    assert product_entity("<html></html>") is None

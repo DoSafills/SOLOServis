@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
-from conftest import fixture_html, transport_for
+from conftest import first_listing_only, fixture_html, transport_for
 
 from scraper.db import repository as repo
 from scraper.fetch.client import Fetcher
 from scraper.ingestion import BatchResult
-from scraper.models import RUN_STATUS_FAILED, RUN_STATUS_SUCCESS
+from scraper.models import RUN_STATUS_FAILED, RUN_STATUS_SUCCESS, Pagination
 from scraper.pipeline import execute
 
 RIPLEY_PAGE_1 = "https://simple.ripley.cl/search/refrigerador"
@@ -94,7 +95,7 @@ def _run(settings, spec, pages, *, stop=False, ingestion=None):
 
 
 def test_pipeline_paginates_dedupes_and_persists(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     pages = ripley_pages(fixture_html("ripley-cl"), PAGE_2)
     result = _run(settings, spec, pages)
 
@@ -128,7 +129,7 @@ def test_pipeline_paginates_dedupes_and_persists(settings, spec_by_slug):
 
 
 def test_second_identical_run_changes_nothing(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     pages = ripley_pages(fixture_html("ripley-cl"), PAGE_2)
     first = _run(settings, spec, pages)
     second = _run(settings, spec, pages)
@@ -140,7 +141,7 @@ def test_second_identical_run_changes_nothing(settings, spec_by_slug):
 
 
 def test_changed_price_updates_one_catalog_file(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     pages = ripley_pages(fixture_html("ripley-cl"), PAGE_2)
     _run(settings, spec, pages)
     changed = PAGE_2.replace("$799.990", "$749.990")
@@ -154,7 +155,7 @@ def test_changed_price_updates_one_catalog_file(settings, spec_by_slug):
 
 
 def test_empty_first_listing_fails_without_guessing(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     result = _run(settings, spec, {RIPLEY_PAGE_1: "<html><body></body></html>"})
     assert result.status == RUN_STATUS_FAILED
     assert result.error is not None and "no cards" in result.error
@@ -162,7 +163,7 @@ def test_empty_first_listing_fails_without_guessing(settings, spec_by_slug):
 
 
 def test_stop_before_first_page_is_controlled(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     result = _run(settings, spec, {RIPLEY_PAGE_1: fixture_html("ripley-cl")}, stop=True)
     assert result.status == RUN_STATUS_FAILED
     assert result.error == "stopped by request"
@@ -170,7 +171,7 @@ def test_stop_before_first_page_is_controlled(settings, spec_by_slug):
 
 
 def test_fetch_failure_marks_the_run_failed(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     result = _run(settings, spec, {})
     assert result.status == RUN_STATUS_FAILED
     assert result.error is not None and "failed" in result.error
@@ -220,7 +221,7 @@ def test_tal172_failed_run_is_reported_to_ingestion(settings, spec_by_slug):
     Antes del cambio la corrida fallida sólo existía en el SQLite del scraper:
     la caída era invisible para el catálogo y para las alertas.
     """
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     ingestion = _RecordingIngestion()
 
     result = _run(settings, spec, {}, ingestion=ingestion)
@@ -245,7 +246,7 @@ def test_tal172_failed_run_is_reported_to_ingestion(settings, spec_by_slug):
 
 
 def test_zero_processed_items_are_reported_as_an_error(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     pages = ripley_pages(fixture_html("ripley-cl"), PAGE_2)
     result = _run(settings, spec, pages, ingestion=_ZeroIngestion())
     assert result.status == RUN_STATUS_SUCCESS
@@ -254,3 +255,130 @@ def test_zero_processed_items_are_reported_as_an_error(settings, spec_by_slug):
     assert "accepted 0" in result.ingestion_error
     record = repo.get_run(settings.db_path, result.run_id)
     assert record.ingestion_error == result.ingestion_error
+
+
+def _snapshot(settings, result):
+    """Lee el snapshot de la corrida tal como queda en disco."""
+    return json.loads(
+        (settings.runs_dir / str(result.run_id) / "run.json").read_text(encoding="utf-8")
+    )
+
+
+def test_one_listing_failing_leaves_a_warning_and_the_others_continue(
+    settings, spec_by_slug
+):
+    """Una categoría caída no tumba la corrida ni las demás categorías.
+
+    El listado sin página responde 404: queda contado como página fallida y
+    como error de ese listado, pero la corrida termina en éxito porque la
+    primera categoría sí trajo productos.
+    """
+    base = spec_by_slug["ripley-cl"]
+    # Sin paginación: estos tests miran el recorrido de categorías, no el
+    # enlace "siguiente" (que tiene sus propias pruebas).
+    no_pages = Pagination(mode="none")
+    first = replace(base.all_listings[0], pagination=no_pages)
+    second = replace(base.all_listings[1], pagination=no_pages)
+    spec = replace(base, listings=(first, second))
+    pages = {
+        first.url: fixture_html("ripley-cl"),
+        **{url: RIPLEY_DETAIL for url in RIPLEY_DETAIL_URLS},
+    }
+
+    result = _run(settings, spec, pages)
+
+    assert result.status == RUN_STATUS_SUCCESS
+    assert result.counters.pages_failed == 1
+    snapshot = _snapshot(settings, result)
+    by_label = {entry["label"]: entry for entry in snapshot["listings"]}
+    assert by_label["refrigeradores"]["error"] is None
+    assert by_label["refrigeradores"]["items"] == 2
+    assert "404" in by_label["lavadoras"]["error"]
+    assert any("listado lavadoras falló" in warning for warning in snapshot["warnings"])
+
+
+def test_items_repeated_across_listings_are_deduped(settings, spec_by_slug):
+    """Dos búsquedas que devuelven el mismo producto no duplican el ítem.
+
+    El dedupe es por ``externalId`` y usa el estado de toda la corrida: la
+    segunda categoría cuenta los repetidos y se queda con el ítem de la primera.
+    """
+    base = spec_by_slug["ripley-cl"]
+    no_pages = Pagination(mode="none")
+    first = replace(base.all_listings[0], pagination=no_pages)
+    second = replace(base.all_listings[1], pagination=no_pages)
+    spec = replace(base, listings=(first, second))
+    page = fixture_html("ripley-cl")
+    pages = {
+        first.url: page,
+        second.url: page,
+        **{url: RIPLEY_DETAIL for url in RIPLEY_DETAIL_URLS},
+    }
+
+    result = _run(settings, spec, pages)
+
+    assert result.status == RUN_STATUS_SUCCESS
+    assert result.counters.items_found == 2
+    assert result.counters.items_duplicated == 2
+    snapshot = _snapshot(settings, result)
+    by_label = {entry["label"]: entry for entry in snapshot["listings"]}
+    assert by_label["refrigeradores"]["items"] == 2
+    assert by_label["lavadoras"]["items"] == 0
+
+
+def test_max_detail_pages_caps_the_crawl_of_one_listing(settings, spec_by_slug):
+    """El presupuesto de fichas de un listado no lo deja comerse las demás.
+
+    Con ``maxDetailPages: 1`` solo se visita una ficha de las tres que ofrece la
+    página: se avisa que el recorrido quedó truncado y la corrida no se marca
+    completa, para que el catálogo no borre productos por ausencia.
+    """
+    base = spec_by_slug["ripley-cl"]
+    listing = replace(
+        base.all_listings[0], max_detail_pages=1, pagination=Pagination(mode="none")
+    )
+    spec = replace(base, listings=(listing,))
+    pages = {
+        listing.url: fixture_html("ripley-cl"),
+        **{url: RIPLEY_DETAIL for url in RIPLEY_DETAIL_URLS},
+    }
+
+    result = _run(settings, spec, pages)
+
+    assert result.status == RUN_STATUS_SUCCESS
+    assert result.counters.pages_processed == 2  # el listado + una ficha
+    snapshot = _snapshot(settings, result)
+    assert any("crawl stopped at maxPages=1" in warning for warning in snapshot["warnings"])
+    # Truncar fichas de detalle no oculta productos: el catálogo sigue completo.
+    assert result.catalog is not None and result.catalog.complete is True
+
+
+def test_global_detail_budget_is_shared_between_listings(settings, spec_by_slug):
+    """``SCRAPER_MAX_CRAWL_PAGES`` sigue siendo un tope global de la corrida.
+
+    La primera categoría gasta la única ficha permitida; la segunda no visita
+    ninguna y la corrida queda incompleta para que el catálogo no borre nada.
+    """
+    base = spec_by_slug["ripley-cl"]
+    no_pages = Pagination(mode="none")
+    first = replace(base.all_listings[0], pagination=no_pages, max_detail_pages=40)
+    second = replace(base.all_listings[1], pagination=no_pages, max_detail_pages=40)
+    spec = replace(base, listings=(first, second))
+    pages = {
+        first.url: fixture_html("ripley-cl"),
+        second.url: fixture_html("ripley-cl"),
+        **{url: RIPLEY_DETAIL for url in RIPLEY_DETAIL_URLS},
+    }
+    limited = replace(settings, max_crawl_pages=1)
+
+    result = _run(limited, spec, pages)
+
+    assert result.status == RUN_STATUS_SUCCESS
+    # Solo una ficha en toda la corrida: la primera categoría la usó.
+    assert result.counters.pages_processed == 3  # dos listados + una ficha
+    snapshot = _snapshot(limited, result)
+    assert any(
+        "sin presupuesto global de fichas" in warning for warning in snapshot["warnings"]
+    )
+    # El presupuesto agotado sólo afecta descripciones: los ítems están completos.
+    assert result.catalog is not None and result.catalog.complete is True
