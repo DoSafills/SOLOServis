@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import pytest
 from conftest import fixture_html
 
 from scraper.extract.engine import apply_detail, extract_detail, extract_page
-from scraper.extract.transforms import apply_regex, coerce
+from scraper.extract.transforms import apply_map, apply_regex, coerce
 from scraper.models import Item, Offer, Product, Source
 
 
@@ -452,3 +453,134 @@ def test_el_respaldo_usa_la_primera_alternativa_con_texto():
     )
     value, error = read_value(Selector(html), spec, "https://x.test/")
     assert error is None and value == "segunda"
+
+
+def test_map_translates_the_catalog_enum_and_drops_unknown_values():
+    """El ``map`` lleva el texto extraído al enum exacto del catálogo.
+
+    Sin traducción el valor queda vacío a propósito: es preferible un atributo
+    ausente a un enum inválido que la ingesta rechazaría.
+    """
+    assert apply_map("UHD", {"uhd": "4K"}) == "4K"
+    assert apply_map("  full hd ", {"full hd": "Full HD"}) == "Full HD"
+    assert apply_map("QLED", {"uhd": "4K"}) == ""
+
+
+def test_decimal_type_reads_a_number_with_separators():
+    """``decimal`` devuelve un número JSON, no texto (atributos del catálogo)."""
+    assert coerce("55.6", "decimal") == (55.6, None)
+    assert coerce("1.234,5", "decimal") == (1234.5, None)
+    value, error = coerce("sin numero", "decimal")
+    assert value is None and error is not None
+
+
+def test_require_name_rejects_cards_from_another_category(spec_by_slug):
+    """La guardia por nombre descarta los resultados basura de una búsqueda amplia."""
+    spec = spec_by_slug["falabella-cl"]
+    listing = replace(spec.all_listings[0], require_name=r"(?i)^lavadora")
+    source = Source(name=spec.name, base_url=spec.base_url, store_id=spec.store_id)
+
+    result = extract_page(
+        spec,
+        fixture_html("falabella-cl"),
+        page_url=listing.url,
+        source=source,
+        listing=listing,
+    )
+
+    assert not result.items
+    assert len(result.rejected) == 2
+    assert all(
+        "listing.requireName" in reason
+        for item in result.rejected
+        for reason in item.reasons
+    )
+
+
+def test_require_name_accepts_the_cards_of_its_own_category(spec_by_slug):
+    """El mismo listado con un patrón correcto vuelve a aceptar las tarjetas."""
+    spec = spec_by_slug["falabella-cl"]
+    listing = replace(spec.all_listings[0], require_name=r"(?i)refrigerador")
+    source = Source(name=spec.name, base_url=spec.base_url, store_id=spec.store_id)
+
+    result = extract_page(
+        spec,
+        fixture_html("falabella-cl"),
+        page_url=listing.url,
+        source=source,
+        listing=listing,
+    )
+
+    assert len(result.items) == 2
+    assert not result.rejected
+
+
+def _listing_of(spec, category_slug):
+    """Devuelve el listado del spec que declara esa categoría del catálogo."""
+    return next(
+        listing for listing in spec.all_listings if listing.category_slug == category_slug
+    )
+
+
+def test_notebook_listing_reads_ram_storage_and_screen(spec_by_slug):
+    """Los atributos de notebooks salen del nombre con sus tres campos.
+
+    Comprueba la cadena completa del listado: campos propios, regex con
+    decimales y la categoría que aporta el listado (no una constante del ítem).
+    """
+    spec = spec_by_slug["ripley-cl"]
+    listing = _listing_of(spec, "notebooks")
+    html = """
+    <html><body>
+      <a class="product-link" data-id="NB-1" href="/product/notebook-hp">
+        <span class="product-item--name">NOTEBOOK HP AMD Ryzen 5 16GB RAM 512GB SSD 15.6"</span>
+        <span class="product-price-price">$599.990</span>
+      </a>
+    </body></html>
+    """
+    source = Source(name=spec.name, base_url=spec.base_url, store_id=spec.store_id)
+
+    result = extract_page(spec, html, page_url=listing.url, source=source, listing=listing)
+
+    assert len(result.items) == 1
+    item = result.items[0]
+    assert item.product.category_slug == "notebooks"
+    assert item.product.attributes == {
+        "memoria_ram_gb": 16,
+        "almacenamiento_gb": 512,
+        "pantalla_pulgadas": 15.6,
+    }
+
+
+def test_tv_listing_maps_the_resolution_to_the_catalog_enum(spec_by_slug):
+    """``UHD`` se traduce a ``4K``: el catálogo solo acepta su lista exacta."""
+    spec = spec_by_slug["falabella-cl"]
+    listing = _listing_of(spec, "televisores")
+    html = """
+    <html><body>
+      <div data-pod="catalyst-pod" data-key="160131697">
+        <div class="pod-details">
+          <b class="copy2 primary">Televisor LED 55" UHD Smart TV</b>
+        </div>
+        <div class="pod-summary">
+          <ul class="prices"><li class="prices-0"><span>$399.990</span></li></ul>
+          <span class="availability"></span>
+        </div>
+      </div>
+      <script type="application/ld+json">
+        {"@type": "ItemList", "itemListElement": [{"@type": "ListItem", "item": {
+          "@type": "Product",
+          "url": "https://www.falabella.com/falabella-cl/product/160131697/televisor",
+          "image": "https://media.falabella.com/falabellaCL/160131697_1/public"}}]}
+      </script>
+    </body></html>
+    """
+    source = Source(name=spec.name, base_url=spec.base_url, store_id=spec.store_id)
+
+    result = extract_page(spec, html, page_url=listing.url, source=source, listing=listing)
+
+    assert len(result.items) == 1
+    assert result.items[0].product.attributes == {
+        "pantalla_pulgadas": 55.0,
+        "resolucion": "4K",
+    }

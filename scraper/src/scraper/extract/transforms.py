@@ -338,6 +338,19 @@ def apply_regex(text: str, pattern: str | None) -> str:
     return match.group(1) if match.re.groups else match.group(0)
 
 
+def apply_map(text: str, mapping: dict[str, str] | None) -> str:
+    """Translate ``text`` with ``mapping`` after the regex, ignoring case.
+
+    Recibe el texto ya recortado y el diccionario del spec (claves en
+    minúsculas) y devuelve el valor del catálogo. Un texto sin traducción
+    devuelve ``""``: el campo queda vacío en vez de enviar un enum inválido, y
+    la regla de obligatoriedad decide si eso descarta el ítem.
+    """
+    if not mapping:
+        return text
+    return mapping.get(text.strip().lower(), "")
+
+
 def coerce(
     raw: str | None, field_type: str, *, currency: str = "CLP", page_url: str = ""
 ) -> tuple[object | None, str | None]:
@@ -375,6 +388,16 @@ def coerce(
         if value < 0:
             return None, f"negative integer {text!r}"
         return value, None
+
+    if field_type == "decimal":
+        # Atributos como pantalla_pulgadas o peso_kg son decimales en el
+        # catálogo y la API exige un número JSON, no un texto.
+        amount = _parse_number(text)
+        if amount is None:
+            return None, f"could not read {text!r} as a number"
+        if amount < 0:
+            return None, f"negative number {text!r}"
+        return float(amount), None
 
     if field_type == "boolean":
         word = collapse_ws(text).lower()

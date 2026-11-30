@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +31,16 @@ from scraper.models import (
     ValueSpec,
 )
 
-SPEC_SCHEMA_VERSION = "1.2"
-SUPPORTED_SPEC_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
+SPEC_SCHEMA_VERSION = "1.3"
+SUPPORTED_SPEC_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})
+#: Versión que introdujo cada bloque. Las compuertas usan esta constante y no
+#: ``SPEC_SCHEMA_VERSION``: subir la versión actual no debe invalidar los specs
+#: que siguen declarando lo que su propia versión permitía.
+CRAWL_DETAIL_VERSION = "1.2"
+TARGET_PROVIDER_VERSION = "1.2"
+LISTINGS_VERSION = "1.3"
 
-FIELD_TYPES = frozenset({"string", "money", "integer", "boolean", "url", "slug"})
+FIELD_TYPES = frozenset({"string", "money", "integer", "decimal", "boolean", "url", "slug"})
 MODES = frozenset({"text", "attr", "html", "list", "jsonld"})
 TRANSFORMS = frozenset(
     {
@@ -116,6 +123,7 @@ _TOP_KEYS = frozenset(
         "store",
         "match",
         "listing",
+        "listings",
         "item",
         "rules",
         "crawl",
@@ -128,7 +136,20 @@ _STORE_KEYS = frozenset({"slug", "name", "baseUrl", "storeId"})
 _PROVIDER_KEYS = frozenset({"slug", "name"})
 _MATCH_KEYS = frozenset({"hosts", "pathPrefixes", "detect"})
 _DETECT_KEYS = frozenset({"selector", "minMatches"})
-_LISTING_KEYS = frozenset({"url", "root", "pagination", "allowEmpty"})
+_LISTING_KEYS = frozenset(
+    {
+        "url",
+        "root",
+        "pagination",
+        "allowEmpty",
+        "label",
+        "categorySlug",
+        "fields",
+        "rejectIfMissing",
+        "requireName",
+        "maxDetailPages",
+    }
+)
 _PAGINATION_KEYS = frozenset({"mode", "selector", "template", "maxPages"})
 _ITEM_KEYS = frozenset({"externalId", "externalUrl", "fields", "supplements"})
 _SUPPLEMENT_KEYS = frozenset({"from", "matchBy", "valuePath"})
@@ -143,6 +164,7 @@ _VALUE_KEYS = frozenset(
         "attribute",
         "valuePath",
         "fallback",
+        "map",
         "transform",
         "regex",
         "value",
@@ -156,6 +178,7 @@ _FIELD_KEYS = frozenset(
         "attribute",
         "valuePath",
         "fallback",
+        "map",
         "transform",
         "regex",
         "type",
@@ -329,17 +352,41 @@ def _value_spec(
             re.compile(regex)
         except re.error as exc:
             raise _fail(path, f"{where}.regex", f"invalid regular expression: {exc}") from exc
+    map_values = _value_map(path, where, obj.get("map"))
     return ValueSpec(
         selector=selector,
         mode=mode,
         attribute=attribute,
         value_path=value_path,
         fallback=fallback,
+        map_values=map_values,
         transform=transform,
         regex=regex,
         value=obj.get("value") if has_value else None,
         template=template,
     )
+
+
+def _value_map(path: str, where: str, raw: Any) -> dict[str, str] | None:
+    """Parse the optional ``map`` of a field: texto extraído -> valor del catálogo.
+
+    Las claves se guardan en minúsculas porque la lectura compara sin distinguir
+    mayúsculas; los valores se envían tal cual, que es lo que espera un enum del
+    catálogo. Recibe el objeto crudo del spec y devuelve el diccionario o
+    ``None``; un ``map`` vacío o con valores que no sean texto es un error.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not raw:
+        raise _fail(path, f"{where}.map", "must be a non-empty object")
+    mapping: dict[str, str] = {}
+    for key, target in raw.items():
+        if not isinstance(key, str) or not key.strip():
+            raise _fail(path, f"{where}.map", "keys must be non-empty strings")
+        if not isinstance(target, str) or not target.strip():
+            raise _fail(path, f"{where}.map[{key}]", "values must be non-empty strings")
+        mapping[key.strip().lower()] = target
+    return mapping
 
 
 _PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -360,6 +407,158 @@ def _check_template(path: str, where: str, template: str, known: set[str]) -> No
                 f"unknown placeholder {{{placeholder}}}; available: {sorted(known)} "
                 "(a template may only reference externalId or non-template fields)",
             )
+
+
+def _parse_listing(path: str, where: str, raw: Any, *, target_type: str) -> Listing:
+    """Parse one ``listing`` (or one entry of ``listings``) into a ``Listing``.
+
+    Recibe el objeto crudo del spec, la ruta donde aparece (para los mensajes de
+    error) y el tipo de objetivo. Devuelve el listado validado con su URL, raíz,
+    paginación y los campos propios de la categoría. Los campos del listado se
+    validan con las mismas reglas que los del ítem porque al leer se combinan.
+    """
+    obj = _object(path, where, raw, _LISTING_KEYS)
+    url = _string(path, f"{where}.url", obj.get("url"))
+    assert url is not None
+    if not url.startswith(("http://", "https://")):
+        raise _fail(path, f"{where}.url", "must start with http:// or https://")
+    root = _string(path, f"{where}.root", obj.get("root"), required=False)
+    allow_empty = _bool(path, f"{where}.allowEmpty", obj.get("allowEmpty"))
+    label = _string(path, f"{where}.label", obj.get("label"), required=False)
+    category_slug = _string(
+        path,
+        f"{where}.categorySlug",
+        obj.get("categorySlug"),
+        required=False,
+        pattern=_SLUG_RE,
+    )
+
+    pagination_raw = _object(
+        path,
+        f"{where}.pagination",
+        obj.get("pagination") or {"mode": "none"},
+        _PAGINATION_KEYS,
+    )
+    pagination_mode = (
+        _string(
+            path,
+            f"{where}.pagination.mode",
+            pagination_raw.get("mode"),
+            choices=PAGINATION_MODES,
+        )
+        or "none"
+    )
+    max_pages = _int(
+        path,
+        f"{where}.pagination.maxPages",
+        pagination_raw.get("maxPages", 1),
+        minimum=1,
+    )
+    pagination_selector = _string(
+        path, f"{where}.pagination.selector", pagination_raw.get("selector"), required=False
+    )
+    pagination_template = _string(
+        path, f"{where}.pagination.template", pagination_raw.get("template"), required=False
+    )
+    if pagination_mode == "next-link":
+        if not pagination_selector:
+            raise _fail(path, f"{where}.pagination", "mode 'next-link' requires 'selector'")
+        if pagination_template:
+            raise _fail(path, f"{where}.pagination", "'template' is for 'url-template'")
+    elif pagination_mode == "url-template":
+        if not pagination_template:
+            raise _fail(path, f"{where}.pagination", "mode 'url-template' requires 'template'")
+        if "{page}" not in pagination_template:
+            raise _fail(
+                path,
+                f"{where}.pagination.template",
+                "must contain the {page} placeholder",
+            )
+        if pagination_selector:
+            raise _fail(path, f"{where}.pagination", "'selector' is for 'next-link'")
+    else:
+        max_pages = 1
+
+    fields: list[FieldSpec] = []
+    fields_raw = obj.get("fields") or {}
+    if not isinstance(fields_raw, dict):
+        raise _fail(path, f"{where}.fields", "must be an object")
+    seen: set[str] = set()
+    for field_path, field_raw in fields_raw.items():
+        resolved = _field_path(path, f"{where}.fields.{field_path}", field_path, target_type)
+        if resolved in seen:
+            raise _fail(path, f"{where}.fields.{resolved}", "declared twice")
+        seen.add(resolved)
+        fields.append(_field_spec(path, resolved, field_raw))
+
+    reject_if_missing: tuple[str, ...] = ()
+    if obj.get("rejectIfMissing") is not None:
+        reject_if_missing = _string_list(
+            path, f"{where}.rejectIfMissing", obj.get("rejectIfMissing")
+        )
+        for index, field_path in enumerate(reject_if_missing):
+            _field_path(path, f"{where}.rejectIfMissing[{index}]", field_path, target_type)
+
+    require_name = _string(
+        path, f"{where}.requireName", obj.get("requireName"), required=False
+    )
+    if require_name:
+        try:
+            re.compile(require_name)
+        except re.error as exc:
+            raise _fail(
+                path, f"{where}.requireName", f"invalid regular expression: {exc}"
+            ) from exc
+
+    max_detail_pages: int | None = None
+    if obj.get("maxDetailPages") is not None:
+        max_detail_pages = _int(
+            path, f"{where}.maxDetailPages", obj.get("maxDetailPages"), minimum=1
+        )
+
+    return Listing(
+        url=url,
+        root=root,
+        pagination=Pagination(
+            mode=pagination_mode,
+            selector=pagination_selector,
+            template=pagination_template,
+            max_pages=max_pages,
+        ),
+        allow_empty=allow_empty,
+        label=label,
+        category_slug=category_slug,
+        fields=tuple(fields),
+        reject_if_missing=reject_if_missing,
+        require_name=require_name,
+        max_detail_pages=max_detail_pages,
+    )
+
+
+def _merge_listing_requirements(
+    label: str, where: str, entry: Listing, item_paths: set[str]
+) -> Listing:
+    """Valida las rutas del listado y suma sus campos ``required``.
+
+    Recibe el listado recién parseado y las rutas que ya declara el ítem.
+    Devuelve el mismo listado con ``reject_if_missing`` ampliado: un campo
+    ``required`` del listado descarta la tarjeta igual que uno del ítem, aunque
+    el spec no lo repita en la lista. Una ruta que no existe en ninguno de los
+    dos bloques es un error de carga, no un descarte silencioso.
+    """
+    known = item_paths | {field.path for field in entry.fields}
+    known |= {"externalId", "externalUrl"}
+    for index, path in enumerate(entry.reject_if_missing):
+        if path not in known:
+            raise _fail(label, f"{where}.rejectIfMissing[{index}]", f"unknown path {path!r}")
+    required = tuple(
+        field.path
+        for field in entry.fields
+        if field.required and field.path not in entry.reject_if_missing
+    )
+    if required:
+        return replace(entry, reject_if_missing=entry.reject_if_missing + required)
+    return entry
 
 
 def _field_path(path: str, where: str, raw: Any, target: str = TARGET_PRODUCT) -> str:
@@ -642,14 +841,14 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
                 raise _fail(
                     label,
                     f"spec.{key}",
-                    f"requires schemaVersion {SPEC_SCHEMA_VERSION!r}",
+                    f"requires schemaVersion {CRAWL_DETAIL_VERSION!r}",
                 )
         match_probe = top.get("match")
         if isinstance(match_probe, dict) and match_probe.get("detect") is not None:
             raise _fail(
                 label,
                 "spec.match.detect",
-                f"requires schemaVersion {SPEC_SCHEMA_VERSION!r}",
+                f"requires schemaVersion {CRAWL_DETAIL_VERSION!r}",
             )
 
     target_type = (
@@ -679,11 +878,11 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
         top.get("target") is not None
         or provider_raw is not None
         or target_type != TARGET_PRODUCT
-    ) and schema_version != SPEC_SCHEMA_VERSION:
+    ) and schema_version != TARGET_PROVIDER_VERSION:
         raise _fail(
             label,
             "spec.target",
-            f"'target' and 'provider' require schemaVersion {SPEC_SCHEMA_VERSION!r}",
+            f"'target' and 'provider' require schemaVersion {TARGET_PROVIDER_VERSION!r}",
         )
 
     store = _object(label, "spec.store", top.get("store"), _STORE_KEYS)
@@ -718,59 +917,58 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
         prefixes.append(text)
     detect = _detect_rule(label, "spec.match.detect", match.get("detect"))
 
-    listing_raw = _object(label, "spec.listing", top.get("listing"), _LISTING_KEYS)
-    listing_url = _string(label, "spec.listing.url", listing_raw.get("url"))
-    assert listing_url is not None
-    if not listing_url.startswith(("http://", "https://")):
-        raise _fail(label, "spec.listing.url", "must start with http:// or https://")
-    root = _string(label, "spec.listing.root", listing_raw.get("root"), required=False)
-    allow_empty = _bool(label, "spec.listing.allowEmpty", listing_raw.get("allowEmpty"))
-
-    pagination_raw = _object(
-        label,
-        "spec.listing.pagination",
-        listing_raw.get("pagination") or {"mode": "none"},
-        _PAGINATION_KEYS,
-    )
-    pagination_mode = (
-        _string(
+    listing_raw = top.get("listing")
+    listings_raw = top.get("listings")
+    if listing_raw is not None and listings_raw is not None:
+        raise _fail(
             label,
-            "spec.listing.pagination.mode",
-            pagination_raw.get("mode"),
-            choices=PAGINATION_MODES,
+            "spec.listings",
+            "declare 'listing' or 'listings', not both",
         )
-        or "none"
-    )
-    max_pages = _int(
-        label,
-        "spec.listing.pagination.maxPages",
-        pagination_raw.get("maxPages", 1),
-        minimum=1,
-    )
-    pagination_selector = _string(
-        label, "spec.listing.pagination.selector", pagination_raw.get("selector"), required=False
-    )
-    pagination_template = _string(
-        label, "spec.listing.pagination.template", pagination_raw.get("template"), required=False
-    )
-    if pagination_mode == "next-link":
-        if not pagination_selector:
-            raise _fail(label, "spec.listing.pagination", "mode 'next-link' requires 'selector'")
-        if pagination_template:
-            raise _fail(label, "spec.listing.pagination", "'template' is for 'url-template'")
-    elif pagination_mode == "url-template":
-        if not pagination_template:
-            raise _fail(label, "spec.listing.pagination", "mode 'url-template' requires 'template'")
-        if "{page}" not in pagination_template:
+    if listings_raw is not None and schema_version != LISTINGS_VERSION:
+        raise _fail(
+            label,
+            "spec.listings",
+            f"'listings' requires schemaVersion {LISTINGS_VERSION!r}",
+        )
+    if listings_raw is not None:
+        if not isinstance(listings_raw, list) or not listings_raw:
+            raise _fail(label, "spec.listings", "must be a non-empty array")
+        parsed_listings = [
+            _parse_listing(
+                label,
+                f"spec.listings[{index}]",
+                entry,
+                target_type=target_type,
+            )
+            for index, entry in enumerate(listings_raw)
+        ]
+        labels = [entry.label or entry.url for entry in parsed_listings]
+        if len(set(labels)) != len(labels):
+            raise _fail(label, "spec.listings", "every listing needs a distinct label")
+        duplicated = [
+            slug
+            for slug in {entry.category_slug for entry in parsed_listings if entry.category_slug}
+            if sum(1 for entry in parsed_listings if entry.category_slug == slug) > 1
+        ]
+        if duplicated:
             raise _fail(
                 label,
-                "spec.listing.pagination.template",
-                "must contain the {page} placeholder",
+                "spec.listings",
+                f"categorySlug declared twice: {', '.join(sorted(duplicated))}",
             )
-        if pagination_selector:
-            raise _fail(label, "spec.listing.pagination", "'selector' is for 'next-link'")
+        listings = tuple(parsed_listings)
+        # El primer listado queda como ``listing`` para los consumidores que
+        # esperan uno solo (CLI, snapshot y compatibilidad con el schema 1.2).
+        listing = listings[0]
     else:
-        max_pages = 1
+        listings = ()
+        listing = _parse_listing(
+            label,
+            "spec.listing",
+            listing_raw,
+            target_type=target_type,
+        )
 
     item_raw = _object(label, "spec.item", top.get("item"), _ITEM_KEYS)
     external_id = (
@@ -799,6 +997,23 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
         seen.add(resolved)
         fields.append(_field_spec(label, resolved, field_raw))
 
+    # Los listados comparten los campos del ítem, así que sus rutas
+    # obligatorias se validan contra ambos bloques y sus campos ``required`` se
+    # suman a ``rejectIfMissing`` antes de armar el spec.
+    item_paths = {field.path for field in fields}
+    if listings:
+        listings = tuple(
+            _merge_listing_requirements(
+                label, f"spec.listings[{index}]", entry, item_paths
+            )
+            for index, entry in enumerate(listings)
+        )
+        listing = listings[0]
+    else:
+        listing = _merge_listing_requirements(
+            label, "spec.listing", listing, item_paths
+        )
+
     required_by_contract = (
         SERVICE_REQUIRED_BY_CONTRACT
         if target_type == TARGET_SERVICE
@@ -822,11 +1037,17 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
                 "must set 'required': true (the contract cannot send an empty value)",
             )
     if not any(f.path == required_path for f in fields):
-        raise _fail(
-            label,
-            "spec.item.fields",
-            f"{required_path} is required by the ingestion contract",
+        # Con varios listados la categoría la aporta cada uno; el campo
+        # constante solo es obligatorio cuando el spec no la declara así.
+        covered_by_listings = bool(listings) and all(
+            entry.category_slug for entry in listings
         )
+        if not covered_by_listings:
+            raise _fail(
+                label,
+                "spec.item.fields",
+                f"{required_path} is required by the ingestion contract",
+            )
 
     supplements = _supplements(
         label,
@@ -931,17 +1152,8 @@ def parse_spec(raw: Any, path: str | Path) -> StoreSpec:
         base_url=base_url,
         store_id=store_id,
         match=MatchRules(hosts=hosts, path_prefixes=tuple(prefixes), detect=detect),
-        listing=Listing(
-            url=listing_url,
-            root=root,
-            pagination=Pagination(
-                mode=pagination_mode,
-                selector=pagination_selector,
-                template=pagination_template,
-                max_pages=max_pages,
-            ),
-            allow_empty=allow_empty,
-        ),
+        listing=listing,
+        listings=listings,
         external_id=external_id,
         external_url=external_url,
         fields=tuple(fields),

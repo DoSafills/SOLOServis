@@ -16,7 +16,7 @@ import json
 from dataclasses import replace
 
 import httpx
-from conftest import fixture_html, transport_for
+from conftest import first_listing_only, fixture_html, transport_for
 
 from scraper.db import repository as repo
 from scraper.fetch.client import Fetcher
@@ -161,7 +161,7 @@ def test_finished_run_failure_keeps_the_sent_count(settings, spec_by_slug):
 
 
 def test_cancelled_crawl_mid_page_leaves_no_open_run(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     source, config = _prepare(settings, spec)
     run_id = repo.create_run(settings.db_path, config.id)
     stop_event = asyncio.Event()

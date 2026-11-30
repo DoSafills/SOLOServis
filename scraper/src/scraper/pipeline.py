@@ -45,6 +45,7 @@ from scraper.models import (
     CrawlRules,
     DataSource,
     Item,
+    Listing,
     ScraperConfig,
     Source,
     StoreSpec,
@@ -97,131 +98,25 @@ async def execute(
     error: str | None = None
 
     previous = await _previous_items(settings, config.id)
-    max_pages = min(spec.listing.pagination.max_pages, settings.max_pages)
-    url: str | None = spec.listing.url
-    page_urls: set[str] = set()
     fetched_urls: set[str] = set()
-    frontier: deque[tuple[str, int]] = deque()
-    queued: set[str] = set()
-    page_index = 0
-    saved_pages = 0
     started_at = _now_iso()
+    saved_pages = 0
 
-    # -- phase 1: the listing and its declared pagination --------------------
-    while url and page_index < max_pages:
-        if stop.is_set():
-            error = "stopped by request"
-            break
-        page_index += 1
-        page_urls.add(url)
-        fetched_urls.add(url)
-        counters.pages_found += 1
-
-        fetched = await fetcher.fetch(url)
-        if not fetched.ok:
-            counters.pages_failed += 1
-            error = f"page {url} failed: {fetched.error or f'HTTP {fetched.status}'}"
-            break
-
-        try:
-            detect_ok = _detect_ok(spec, fetched.body)
-        except ExtractionError as exc:
-            counters.pages_failed += 1
-            error = f"page {url}: {exc}"
-            break
-        if not detect_ok:
-            counters.pages_failed += 1
-            error = (
-                f"page {url} did not match match.detect "
-                f"({spec.match.detect.selector!r}); the spec is out of date or the "
-                "page is not the store"
-            )
-            break
-
-        saved_pages += 1
-        await asyncio.to_thread(
-            repo.save_page, settings.db_path, run_id, url=url, html=fetched.body
-        )
-        await asyncio.to_thread(
-            save_page_html, settings.runs_dir / str(run_id), saved_pages, url, fetched.body
-        )
-
-        try:
-            result = extract_page(
-                spec,
-                fetched.body,
-                page_url=url,
-                source=store_source,
-                run_id=run_id,
-                config_id=config.id,
-                scraped_at=_now_iso(),
-            )
-        except ExtractionError as exc:
-            counters.pages_failed += 1
-            error = f"page {url}: {exc}"
-            break
-
-        counters.pages_processed += 1
-        rejects.extend(result.rejected)
-        warnings.extend(result.warnings)
-
-        if result.cards == 0:
-            if page_index == 1 and not spec.listing.allow_empty:
-                counters.pages_failed += 1
-                error = str(
-                    EmptyListingError(
-                        f"{spec.slug}: the first listing page produced no cards; "
-                        f"this is usually a block or a redirect to a verification "
-                        f"page, not only a stale 'listing.root' "
-                        f"({spec.listing.root!r}); check the saved HTML"
-                    )
-                )
-            break
-
-        new_items, duplicated = _dedupe(result.items, items, spec.dedupe_by)
-        counters.items_duplicated += duplicated
-        _index_items(new_items, items_by_id, items_by_url)
-        if new_items:
-            await asyncio.to_thread(repo.save_items, settings.db_path, run_id, new_items)
-        counters.items_found = len(items)
-        await asyncio.to_thread(
-            repo.update_counters, settings.db_path, run_id, counters=counters
-        )
-
-        if page_index == 1 and not items and result.rejected:
-            counters.pages_failed += 1
-            error = (
-                f"every card on the first page was rejected ({len(result.rejected)}); "
-                "the spec is out of date"
-            )
-            break
-
-        _enqueue_detail_urls(
-            spec, new_items, frontier, queued, fetched_urls, warnings
-        )
-        if spec.crawl is not None:
-            _discover_links(
-                spec,
-                spec.crawl,
-                fetched.body,
-                url,
-                depth=0,
-                frontier=frontier,
-                queued=queued,
-                fetched_urls=fetched_urls,
-                warnings=warnings,
-            )
-
-        url = _next_url(spec, fetched.body, url, page_index, page_urls)
-        if url is None:
-            break
-
-    # -- phase 2: declared discovery and detail pages ------------------------
-    crawl_complete = True
-    if error is None and (spec.crawl is not None or spec.detail is not None):
-        error, crawl_complete = await _crawl(
+    # -- recorrido: un listado por categoría --------------------------------
+    listings = spec.all_listings
+    listing_errors: list[tuple[str, str]] = []
+    listing_stats: list[dict[str, Any]] = []
+    all_complete = True
+    # Presupuesto global de fichas de detalle repartido entre categorías: el
+    # tope por listado no puede saltarse ``SCRAPER_MAX_CRAWL_PAGES``.
+    detail_budget = settings.max_crawl_pages
+    for listing in listings:
+        label = listing.label or listing.category_slug or listing.url
+        before = len(items)
+        listing_error, listing_complete, saved_pages, details_used = await _crawl_listing(
             settings,
             spec=spec,
+            listing=listing,
             source=store_source,
             config=config,
             run_id=run_id,
@@ -233,16 +128,48 @@ async def execute(
             items_by_url=items_by_url,
             rejects=rejects,
             warnings=warnings,
-            frontier=frontier,
-            queued=queued,
             fetched_urls=fetched_urls,
             saved_pages=saved_pages,
+            detail_budget=detail_budget,
         )
+        detail_budget = max(0, detail_budget - details_used)
+        listing_stats.append(
+            {
+                "label": label,
+                "url": listing.url,
+                "categorySlug": listing.category_slug,
+                "items": len(items) - before,
+                "error": listing_error,
+                "complete": listing_complete,
+            }
+        )
+        if listing_error:
+            # TAL-249: una categoría caída no tumba las demás. Queda como
+            # aviso y la corrida falla solo si fallaron todas.
+            listing_errors.append((label, listing_error))
+            warnings.append(f"listado {label} falló: {listing_error}")
+            all_complete = False
+            if stop.is_set():
+                break
+        if not listing_complete:
+            all_complete = False
+
+    if any(detail == "stopped by request" for _, detail in listing_errors):
+        # Una parada pedida por el usuario siempre deja la corrida en failed,
+        # sin importar cuántas categorías alcancen a arrancar.
+        error = "stopped by request"
+    elif listing_errors and len(listing_errors) >= len(listings):
+        # Con un solo listado el error se reporta tal cual (los tests y las
+        # alertas dependen de ese texto); con varios se prefija la categoría.
+        if len(listing_errors) == 1:
+            error = listing_errors[0][1]
+        else:
+            error = "; ".join(f"{label}: {detail}" for label, detail in listing_errors)
 
     status = RUN_STATUS_FAILED if error else RUN_STATUS_SUCCESS
     # A truncated crawl means "we did not look at everything", so the catalog
     # must not delete products that are merely absent from this run.
-    complete = status == RUN_STATUS_SUCCESS and crawl_complete
+    complete = status == RUN_STATUS_SUCCESS and all_complete
     counters.items_found = len(items)
 
     catalog = await asyncio.to_thread(
@@ -302,6 +229,7 @@ async def execute(
         "catalog": catalog.to_dict(),
         "rejects": len(rejects),
         "rejectsFile": str(rejects_path) if rejects_path else None,
+        "listings": listing_stats,
         "warnings": warnings,
         "error": error,
         "ingestionRunId": ingestion_run_id,
@@ -332,10 +260,205 @@ async def execute(
     )
 
 
+async def _crawl_listing(
+    settings: Settings,
+    *,
+    spec: StoreSpec,
+    listing: Listing,
+    source: Source,
+    config: ScraperConfig,
+    run_id: int,
+    stop: asyncio.Event,
+    fetcher: Fetcher,
+    counters: Counters,
+    items: dict[str, Item],
+    items_by_id: dict[str, Item],
+    items_by_url: dict[str, Item],
+    rejects: list[RejectedItem],
+    warnings: list[str],
+    fetched_urls: set[str],
+    saved_pages: int,
+    detail_budget: int,
+) -> tuple[str | None, bool, int, int]:
+    """Recorre un listado: sus páginas y, después, sus fichas de detalle.
+
+    Recibe la corrida, el estado compartido entre categorías (ítems ya vistos,
+    rechazos, avisos y URLs visitadas) y las fichas de detalle que quedan del
+    presupuesto global. Devuelve ``(error, complete, savedPages, detailsUsed)``;
+    un error describe por qué se cortó ese listado y quien llama decide si eso
+    tumba la corrida o solo deja un aviso.
+    """
+    max_pages = min(listing.pagination.max_pages, settings.max_pages)
+    url: str | None = listing.url
+    page_urls: set[str] = set()
+    frontier: deque[tuple[str, int]] = deque()
+    queued: set[str] = set()
+    page_index = 0
+    error: str | None = None
+
+    # -- fase 1: el listado y su paginación declarada ------------------------
+    while url and page_index < max_pages:
+        if stop.is_set():
+            return "stopped by request", False, saved_pages, 0
+        page_index += 1
+        page_urls.add(url)
+        fetched_urls.add(url)
+        counters.pages_found += 1
+
+        fetched = await fetcher.fetch(url)
+        if not fetched.ok:
+            counters.pages_failed += 1
+            return (
+                f"page {url} failed: {fetched.error or f'HTTP {fetched.status}'}",
+                False,
+                saved_pages,
+                0,
+            )
+
+        try:
+            detect_ok = _detect_ok(spec, fetched.body)
+        except ExtractionError as exc:
+            counters.pages_failed += 1
+            return f"page {url}: {exc}", False, saved_pages, 0
+        if not detect_ok:
+            counters.pages_failed += 1
+            return (
+                f"page {url} did not match match.detect "
+                f"({spec.match.detect.selector!r}); the spec is out of date or the "
+                "page is not the store",
+                False,
+                saved_pages,
+                0,
+            )
+
+        saved_pages += 1
+        await asyncio.to_thread(
+            repo.save_page, settings.db_path, run_id, url=url, html=fetched.body
+        )
+        await asyncio.to_thread(
+            save_page_html, settings.runs_dir / str(run_id), saved_pages, url, fetched.body
+        )
+
+        try:
+            result = extract_page(
+                spec,
+                fetched.body,
+                page_url=url,
+                source=source,
+                run_id=run_id,
+                config_id=config.id,
+                scraped_at=_now_iso(),
+                listing=listing,
+            )
+        except ExtractionError as exc:
+            counters.pages_failed += 1
+            return f"page {url}: {exc}", False, saved_pages, 0
+
+        counters.pages_processed += 1
+        rejects.extend(result.rejected)
+        warnings.extend(result.warnings)
+
+        if result.cards == 0:
+            if page_index == 1 and not listing.allow_empty:
+                counters.pages_failed += 1
+                return (
+                    str(
+                        EmptyListingError(
+                            f"{spec.slug}: the first listing page produced no cards; "
+                            "this is usually a block or a redirect to a verification "
+                            "page, not only a stale 'listing.root' "
+                            f"({listing.root!r}); check the saved HTML"
+                        )
+                    ),
+                    False,
+                    saved_pages,
+                    0,
+                )
+            break
+
+        new_items, duplicated = _dedupe(result.items, items, spec.dedupe_by)
+        counters.items_duplicated += duplicated
+        _index_items(new_items, items_by_id, items_by_url)
+        if new_items:
+            await asyncio.to_thread(repo.save_items, settings.db_path, run_id, new_items)
+        counters.items_found = len(items)
+        await asyncio.to_thread(
+            repo.update_counters, settings.db_path, run_id, counters=counters
+        )
+
+        if page_index == 1 and not items and result.rejected:
+            counters.pages_failed += 1
+            return (
+                f"every card on the first page was rejected ({len(result.rejected)}); "
+                "the spec is out of date",
+                False,
+                saved_pages,
+                0,
+            )
+
+        _enqueue_detail_urls(
+            spec, listing, new_items, frontier, queued, fetched_urls, warnings
+        )
+        if spec.crawl is not None:
+            _discover_links(
+                spec,
+                spec.crawl,
+                fetched.body,
+                url,
+                depth=0,
+                frontier=frontier,
+                queued=queued,
+                fetched_urls=fetched_urls,
+                warnings=warnings,
+            )
+
+        url = _next_url(spec, listing, fetched.body, url, page_index, page_urls)
+        if url is None:
+            break
+
+    # -- fase 2: descubrimiento declarado y fichas de detalle ----------------
+    complete = True
+    details_used = 0
+    if spec.crawl is not None or spec.detail is not None:
+        budget = min(listing.max_detail_pages or detail_budget, detail_budget)
+        if budget <= 0:
+            # Sin presupuesto global la categoría no visita fichas; se avisa y
+            # la corrida no se marca completa para no borrar por ausencia.
+            complete = False
+            warnings.append(
+                f"listado {listing.label or listing.url}: sin presupuesto global "
+                "de fichas de detalle; no se visitó ninguna"
+            )
+            return None, complete, saved_pages, 0
+        error, complete, saved_pages, details_used = await _crawl(
+            settings,
+            spec=spec,
+            listing=listing,
+            source=source,
+            config=config,
+            run_id=run_id,
+            stop=stop,
+            fetcher=fetcher,
+            counters=counters,
+            items=items,
+            items_by_id=items_by_id,
+            items_by_url=items_by_url,
+            rejects=rejects,
+            warnings=warnings,
+            frontier=frontier,
+            queued=queued,
+            fetched_urls=fetched_urls,
+            saved_pages=saved_pages,
+            max_pages=budget,
+        )
+    return error, complete, saved_pages, details_used
+
+
 async def _crawl(
     settings: Settings,
     *,
     spec: StoreSpec,
+    listing: Listing,
     source: Source,
     config: ScraperConfig,
     run_id: int,
@@ -351,16 +474,19 @@ async def _crawl(
     queued: set[str],
     fetched_urls: set[str],
     saved_pages: int,
-) -> tuple[str | None, bool]:
+    max_pages: int,
+) -> tuple[str | None, bool, int, int]:
     """Walk the declared frontier.
 
-    Returns ``(error, complete)``. ``error`` is set only for a stop; ``complete``
-    is false when a page failed or the frontier was truncated, which tells the
-    catalog not to delete anything.
+    Returns ``(error, complete, savedPages, crawled)``. ``error`` is set only
+    for a stop; ``complete`` is false when a page failed or the frontier was
+    truncated, which tells the catalog not to delete anything. ``max_pages`` ya
+    viene con el tope del listado y el presupuesto global ya descontado.
     """
     crawl = spec.crawl
     max_pages = min(
-        crawl.max_pages if crawl is not None else settings.max_crawl_pages,
+        crawl.max_pages if crawl is not None else max_pages,
+        max_pages,
         settings.max_crawl_pages,
     )
     batch_size = max(1, settings.max_concurrency)
@@ -369,7 +495,7 @@ async def _crawl(
 
     while frontier and crawled < max_pages:
         if stop.is_set():
-            return "stopped by request", False
+            return "stopped by request", False, saved_pages, crawled
 
         batch: list[tuple[str, int]] = []
         while frontier and len(batch) < batch_size and crawled + len(batch) < max_pages:
@@ -388,7 +514,7 @@ async def _crawl(
         detail_pages: list[tuple[str, str]] = []
         for (candidate, depth), fetched in zip(batch, fetched_batch, strict=True):
             if stop.is_set():
-                return "stopped by request", False
+                return "stopped by request", False, saved_pages, crawled
             crawled += 1
             counters.pages_found += 1
             if not fetched.ok:
@@ -445,6 +571,7 @@ async def _crawl(
                     run_id=run_id,
                     config_id=config.id,
                     scraped_at=_now_iso(),
+                    listing=listing,
                 )
             except ExtractionError as exc:
                 complete = False
@@ -465,7 +592,7 @@ async def _crawl(
             counters.items_found = len(items)
 
             _enqueue_detail_urls(
-                spec, new_items, frontier, queued, fetched_urls, warnings
+                spec, listing, new_items, frontier, queued, fetched_urls, warnings
             )
             if crawl is not None:
                 _discover_links(
@@ -508,7 +635,7 @@ async def _crawl(
         warnings.append(
             f"crawl stopped at maxPages={max_pages}; {len(frontier)} link(s) were not visited"
         )
-    return None, complete
+    return None, complete, saved_pages, crawled
 
 
 async def _enrich_from_detail(
@@ -585,6 +712,7 @@ def _is_detail_candidate(
 
 def _enqueue_detail_urls(
     spec: StoreSpec,
+    listing: Listing,
     new_items: list[Item],
     frontier: deque[tuple[str, int]],
     queued: set[str],
@@ -598,7 +726,7 @@ def _enqueue_detail_urls(
     max_depth = spec.crawl.max_depth if spec.crawl is not None else 1
     if max_depth < 1:
         return
-    listing_host = (urlparse(spec.listing.url).hostname or "").lower()
+    listing_host = (urlparse(listing.url).hostname or "").lower()
     for item in new_items:
         candidate = normalize_url(item.external_url)
         if candidate is None:
@@ -725,12 +853,19 @@ def _dedupe(
 
 def _next_url(
     spec: StoreSpec,
+    listing: Listing,
     html: str,
     current_url: str,
     page_index: int,
     seen_urls: set[str],
 ) -> str | None:
-    pagination = spec.listing.pagination
+    """Devuelve la URL de la página siguiente del listado, o ``None``.
+
+    Recibe el spec, el listado en curso, el HTML de la página actual y las URLs
+    ya visitadas. La paginación sale del listado, no del spec: cada categoría
+    recorre su propia búsqueda.
+    """
+    pagination = listing.pagination
     if pagination.mode == "none":
         return None
     if pagination.mode == "url-template":

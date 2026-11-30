@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,27 @@ def fixture_html(store: str, name: str = "listing.html") -> str:
 
 def spec_raw(slug: str) -> dict[str, Any]:
     return json.loads((STORES / slug / "spec.json").read_text(encoding="utf-8"))
+
+
+def first_listing_only(spec: StoreSpec) -> StoreSpec:
+    """Devuelve el spec con un solo listado (el primero).
+
+    Los tests de pipeline cubren la mecánica de una categoría con paginación y
+    fichas; el recorrido de varias categorías tiene sus propias pruebas. Recibe
+    el spec cargado y devuelve una copia con ``listings`` vacío y el primer
+    listado como ``listing``.
+    """
+    return replace(spec, listings=(), listing=spec.all_listings[0])
+
+
+def listing_pages(spec: StoreSpec, page: str) -> dict[str, str]:
+    """Sirve la misma página para cada listado del spec.
+
+    Un spec 1.3 tiene una URL por categoría; los tests necesitan que todas
+    respondan 200 y no solo la primera. Recibe el spec y el HTML y devuelve el
+    mapa URL -> HTML que consume :func:`transport_for`.
+    """
+    return {listing.url: page for listing in spec.all_listings}
 
 
 def transport_for(

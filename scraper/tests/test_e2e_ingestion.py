@@ -12,7 +12,7 @@ import json
 from dataclasses import replace
 
 import httpx
-from conftest import fixture_html, transport_for
+from conftest import first_listing_only, fixture_html, transport_for
 
 from scraper.db import repository as repo
 from scraper.fetch.client import Fetcher
@@ -108,7 +108,7 @@ def _prepare(settings, spec):
 
 
 def test_pipeline_sends_items_end_to_end(settings, spec_by_slug):
-    spec = spec_by_slug["ripley-cl"]
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
     source, config = _prepare(settings, spec)
     run_id = repo.create_run(settings.db_path, config.id)
 

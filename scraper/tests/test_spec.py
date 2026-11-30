@@ -32,7 +32,12 @@ def test_all_shipped_specs_load(specs):
         else:
             assert spec.field("product.name").required is True
             assert spec.field("offer.price").required is True
-            assert spec.field("product.categorySlug") is not None
+            # Desde el schema 1.3 la categoría puede venir del listado de cada
+            # categoría en vez de ser una constante del ítem.
+            declares_category = spec.field("product.categorySlug") is not None or all(
+                entry.category_slug for entry in spec.all_listings
+            )
+            assert declares_category
 
 
 def test_unknown_top_level_key_is_rejected():
@@ -167,14 +172,16 @@ def test_shipped_specs_are_the_only_ones():
 
 def test_regex_must_compile():
     raw = spec_raw("falabella-cl")
-    raw["item"]["fields"]["product.attributes.capacidad_litros"]["regex"] = r"(\d+"
+    raw["item"]["fields"]["product.name"]["regex"] = r"(\d+"
     with pytest.raises(SpecError, match="invalid regular expression"):
         parse_spec(raw, "inline")
 
 
 def test_regex_needs_a_value_read_from_the_page():
     raw = spec_raw("falabella-cl")
-    raw["item"]["fields"]["product.categorySlug"]["regex"] = "refri"
+    # ``offer.currency`` es una constante, no una lectura de la página: aplicar
+    # un regex sobre ella no tendría de dónde extraer el texto.
+    raw["item"]["fields"]["offer.currency"]["regex"] = "CLP"
     with pytest.raises(SpecError, match="regex"):
         parse_spec(raw, "inline")
 
@@ -230,3 +237,102 @@ def test_el_respaldo_no_puede_anidarse():
     with pytest.raises(SpecError) as error:
         parse_spec(raw, "test")
     assert "fallback" in str(error.value)
+
+
+def test_listing_and_listings_are_mutually_exclusive():
+    raw = spec_raw("falabella-cl")
+    raw["listing"] = raw["listings"][0]
+    with pytest.raises(SpecError, match="not both"):
+        parse_spec(raw, "inline")
+
+
+def test_listings_require_schema_1_3():
+    raw = spec_raw("falabella-cl")
+    raw["schemaVersion"] = "1.2"
+    with pytest.raises(SpecError, match="'listings' requires schemaVersion '1.3'"):
+        parse_spec(raw, "inline")
+
+
+def test_two_listings_cannot_share_a_category():
+    raw = spec_raw("falabella-cl")
+    raw["listings"][1]["categorySlug"] = raw["listings"][0]["categorySlug"]
+    with pytest.raises(SpecError, match="categorySlug declared twice"):
+        parse_spec(raw, "inline")
+
+
+def test_every_listing_needs_a_distinct_label():
+    raw = spec_raw("falabella-cl")
+    raw["listings"][1]["label"] = raw["listings"][0]["label"]
+    with pytest.raises(SpecError, match="distinct label"):
+        parse_spec(raw, "inline")
+
+
+def test_require_name_must_compile():
+    raw = spec_raw("falabella-cl")
+    raw["listings"][0]["requireName"] = r"(?i["
+    with pytest.raises(SpecError, match="invalid regular expression"):
+        parse_spec(raw, "inline")
+
+
+def test_listing_fields_accept_decimal_and_map():
+    """Los campos del listado usan las mismas reglas que los del ítem."""
+    raw = spec_raw("falabella-cl")
+    fields = raw["listings"][0]["fields"]
+    fields["product.attributes.pantalla_pulgadas"] = {
+        "selector": ".pod-details .copy2.primary",
+        "regex": r"(\d{1,2}(?:[.,]\d)?)\s*(?:”|\")",
+        "type": "decimal",
+    }
+    fields["product.attributes.resolucion"] = {
+        "selector": ".pod-details .copy2.primary",
+        "regex": r"(8K|4K|UHD|FULL ?HD|FHD|HD)\b",
+        "type": "string",
+        "map": {"8k": "8K", "4k": "4K", "uhd": "4K", "full hd": "Full HD"},
+    }
+    spec = parse_spec(raw, "inline")
+    listing = spec.all_listings[0]
+    types = {field.path: field.type for field in listing.fields}
+    assert types["product.attributes.pantalla_pulgadas"] == "decimal"
+    resolution = next(
+        field for field in listing.fields if field.path == "product.attributes.resolucion"
+    )
+    assert resolution.source.map_values == {
+        "8k": "8K",
+        "4k": "4K",
+        "uhd": "4K",
+        "full hd": "Full HD",
+    }
+
+
+def test_map_needs_text_keys_and_values():
+    raw = spec_raw("falabella-cl")
+    raw["listings"][0]["fields"]["product.attributes.capacidad_litros"]["map"] = {
+        "chico": 1
+    }
+    with pytest.raises(SpecError, match="values must be non-empty strings"):
+        parse_spec(raw, "inline")
+
+
+def test_required_listing_field_joins_reject_if_missing():
+    """Un campo ``required`` del listado descarta la tarjeta sin repetir la ruta."""
+    raw = spec_raw("falabella-cl")
+    listing = raw["listings"][0]
+    listing.pop("rejectIfMissing")
+    listing["fields"]["product.attributes.capacidad_litros"]["required"] = True
+    spec = parse_spec(raw, "inline")
+    assert "product.attributes.capacidad_litros" in spec.all_listings[0].reject_if_missing
+
+
+def test_listing_reject_if_missing_needs_a_known_path():
+    raw = spec_raw("falabella-cl")
+    raw["listings"][0]["rejectIfMissing"] = ["product.attributes.inventada"]
+    with pytest.raises(SpecError, match="unknown path"):
+        parse_spec(raw, "inline")
+
+
+def test_listing_reject_if_missing_may_point_to_an_item_field():
+    """El listado comparte los campos del ítem: puede exigirlos por ruta."""
+    raw = spec_raw("falabella-cl")
+    raw["listings"][0]["rejectIfMissing"] = ["product.name"]
+    spec = parse_spec(raw, "inline")
+    assert "product.name" in spec.all_listings[0].reject_if_missing
