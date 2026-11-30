@@ -349,6 +349,8 @@ def test_max_detail_pages_caps_the_crawl_of_one_listing(settings, spec_by_slug):
     assert result.counters.pages_processed == 2  # el listado + una ficha
     snapshot = _snapshot(settings, result)
     assert any("crawl stopped at maxPages=1" in warning for warning in snapshot["warnings"])
+    # Truncar fichas de detalle no oculta productos: el catálogo sigue completo.
+    assert result.catalog is not None and result.catalog.complete is True
 
 
 def test_global_detail_budget_is_shared_between_listings(settings, spec_by_slug):
@@ -378,3 +380,5 @@ def test_global_detail_budget_is_shared_between_listings(settings, spec_by_slug)
     assert any(
         "sin presupuesto global de fichas" in warning for warning in snapshot["warnings"]
     )
+    # El presupuesto agotado sólo afecta descripciones: los ítems están completos.
+    assert result.catalog is not None and result.catalog.complete is True

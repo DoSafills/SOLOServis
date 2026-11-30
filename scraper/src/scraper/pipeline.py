@@ -422,9 +422,9 @@ async def _crawl_listing(
     if spec.crawl is not None or spec.detail is not None:
         budget = min(listing.max_detail_pages or detail_budget, detail_budget)
         if budget <= 0:
-            # Sin presupuesto global la categoría no visita fichas; se avisa y
-            # la corrida no se marca completa para no borrar por ausencia.
-            complete = False
+            # Sin presupuesto global la categoría no visita fichas, pero los
+            # ítems ya salieron de su listado: se avisa sin marcar la corrida
+            # incompleta, porque el catálogo puede limpiar lo que ya no existe.
             warnings.append(
                 f"listado {listing.label or listing.url}: sin presupuesto global "
                 "de fichas de detalle; no se visitó ninguna"
@@ -479,9 +479,13 @@ async def _crawl(
     """Walk the declared frontier.
 
     Returns ``(error, complete, savedPages, crawled)``. ``error`` is set only
-    for a stop; ``complete`` is false when a page failed or the frontier was
-    truncated, which tells the catalog not to delete anything. ``max_pages`` ya
-    viene con el tope del listado y el presupuesto global ya descontado.
+    for a stop. ``complete`` describes the **item set**: es falso cuando una
+    página falló o la frontera quedó truncada mientras se descubren productos
+    (``crawl.linkSelector``), porque puede faltar alguno y el catálogo no debe
+    borrar nada. Si la fase sólo enriquece fichas de detalle, truncarla deja un
+    aviso pero no marca la corrida incompleta: los ítems ya salieron del
+    listado. ``max_pages`` ya viene con el tope del listado y el presupuesto
+    global ya descontado.
     """
     crawl = spec.crawl
     max_pages = min(
@@ -492,6 +496,9 @@ async def _crawl(
     batch_size = max(1, settings.max_concurrency)
     crawled = 0
     complete = True
+    # Only a discovery crawl can yield items we have not seen; a detail-only
+    # frontier enriches items that the listing already produced.
+    discovery = crawl is not None and crawl.link_selector is not None
 
     while frontier and crawled < max_pages:
         if stop.is_set():
@@ -518,7 +525,8 @@ async def _crawl(
             crawled += 1
             counters.pages_found += 1
             if not fetched.ok:
-                complete = False
+                if discovery:
+                    complete = False
                 counters.pages_failed += 1
                 warnings.append(
                     f"crawl page {candidate} failed: "
@@ -529,12 +537,14 @@ async def _crawl(
             try:
                 detect_ok = _detect_ok(spec, fetched.body)
             except ExtractionError as exc:
-                complete = False
+                if discovery:
+                    complete = False
                 counters.pages_failed += 1
                 warnings.append(f"crawl page {candidate}: {exc}")
                 continue
             if not detect_ok:
-                complete = False
+                if discovery:
+                    complete = False
                 counters.pages_failed += 1
                 warnings.append(
                     f"crawl page {candidate} did not match match.detect "
@@ -574,7 +584,8 @@ async def _crawl(
                     listing=listing,
                 )
             except ExtractionError as exc:
-                complete = False
+                if discovery:
+                    complete = False
                 counters.pages_failed += 1
                 warnings.append(f"crawl page {candidate}: {exc}")
                 continue
@@ -631,7 +642,8 @@ async def _crawl(
             )
 
     if frontier and crawled >= max_pages:
-        complete = False
+        if discovery:
+            complete = False
         warnings.append(
             f"crawl stopped at maxPages={max_pages}; {len(frontier)} link(s) were not visited"
         )
