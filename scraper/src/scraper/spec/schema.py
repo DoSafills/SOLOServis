@@ -34,7 +34,7 @@ SPEC_SCHEMA_VERSION = "1.2"
 SUPPORTED_SPEC_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
 
 FIELD_TYPES = frozenset({"string", "money", "integer", "boolean", "url", "slug"})
-MODES = frozenset({"text", "attr", "html", "list"})
+MODES = frozenset({"text", "attr", "html", "list", "jsonld"})
 TRANSFORMS = frozenset(
     {
         "trim",
@@ -44,6 +44,7 @@ TRANSFORMS = frozenset(
         "upper",
         "slugify",
         "absolute_url",
+        "strip_tags",
     }
 )
 PAGINATION_MODES = frozenset({"none", "next-link", "url-template"})
@@ -136,13 +137,14 @@ _SUPPLEMENT_KEYS = frozenset({"from", "matchBy", "valuePath"})
 SUPPLEMENT_SOURCES = frozenset({"jsonld"})
 _VALUE_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)*$")
 _VALUE_KEYS = frozenset(
-    {"selector", "mode", "attribute", "transform", "regex", "value", "template"}
+    {"selector", "mode", "attribute", "valuePath", "transform", "regex", "value", "template"}
 )
 _FIELD_KEYS = frozenset(
     {
         "selector",
         "mode",
         "attribute",
+        "valuePath",
         "transform",
         "regex",
         "type",
@@ -252,9 +254,14 @@ def _value_spec(
     template = _string(path, f"{where}.template", obj.get("template"), required=False)
     if template and not allow_template:
         raise _fail(path, where, "'template' is not allowed here")
-    declared = sum(1 for item in (selector, has_value, template) if item)
+    value_path = _string(path, f"{where}.valuePath", obj.get("valuePath"), required=False)
+    declared = sum(1 for item in (selector, has_value, template, value_path) if item)
     if declared > 1:
-        raise _fail(path, where, "declare exactly one of 'selector', 'value' or 'template'")
+        raise _fail(
+            path,
+            where,
+            "declare exactly one of 'selector', 'value', 'template' or 'valuePath'",
+        )
     if has_value and not allow_value:
         raise _fail(path, where, "'value' is not allowed here")
     attribute = _string(path, f"{where}.attribute", obj.get("attribute"), required=False)
@@ -268,11 +275,20 @@ def _value_spec(
         raise _fail(path, where, "mode 'attr' requires 'attribute'")
     if mode != "attr" and attribute:
         raise _fail(path, where, "'attribute' is only valid with mode 'attr'")
+    # JSON-LD: la ficha completa suele estar publicada como Product, y es la
+    # unica copia de la descripcion cuando la tienda la pinta con JavaScript.
+    if mode == "jsonld" and not value_path:
+        raise _fail(path, where, "mode 'jsonld' requires 'valuePath'")
+    if mode == "jsonld" and value_path and not _VALUE_PATH_RE.match(value_path):
+        raise _fail(path, f"{where}.valuePath", "must be dotted names, digits or dashes")
+    if mode != "jsonld" and value_path:
+        raise _fail(path, where, "'valuePath' is only valid with mode 'jsonld'")
     if declared == 0 and not (mode == "attr" and attribute):
         raise _fail(
             path,
             where,
-            "needs 'selector', 'value', 'template' or 'attribute' (to read the card itself)",
+            "needs 'selector', 'value', 'template', 'valuePath' or 'attribute' "
+            "(to read the card itself)",
         )
     if (has_value or template) and (mode != "text" or attribute):
         raise _fail(path, where, "a constant or template cannot use mode/attribute")
@@ -288,6 +304,7 @@ def _value_spec(
         selector=selector,
         mode=mode,
         attribute=attribute,
+        value_path=value_path,
         transform=transform,
         regex=regex,
         value=obj.get("value") if has_value else None,

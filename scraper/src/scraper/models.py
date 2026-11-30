@@ -116,8 +116,11 @@ class ValueSpec:
     """Where a value comes from: a selector, an attribute, a constant or a template."""
 
     selector: str | None = None
-    mode: str = "text"  # text | attr | html | list
+    mode: str = "text"  # text | attr | html | list | jsonld
     attribute: str | None = None
+    #: Ruta dentro del JSON-LD de la página (solo con ``mode="jsonld"``), por
+    #: ejemplo ``description`` o ``offers.0.price``.
+    value_path: str | None = None
     transform: str | None = None
     regex: str | None = None
     value: Any = None

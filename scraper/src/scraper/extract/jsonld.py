@@ -153,3 +153,45 @@ def _walk(node: Any) -> Iterator[Any]:
 
 
 __all__ = ["build_index", "match_key", "product_key", "value_at"]
+
+
+def product_entity(markup: str) -> dict[str, Any] | None:
+    """Return the first ``Product`` entity published by the page, or ``None``.
+
+    A detail page usually carries the whole ficha as JSON-LD (name, description,
+    sku, gtin13, offers). For storefronts that paint the description with
+    JavaScript, this blob is the only copy available without a browser, so a
+    spec can read it with ``mode: "jsonld"``.
+
+    Reads every ``application/ld+json`` script, in order, and returns the first
+    node whose ``@type`` is ``Product`` (also when it is nested under
+    ``@graph``). A malformed script is ignored, like everywhere else here.
+    """
+    for payload in _script_payloads(markup):
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        found = _find_type(data, "Product")
+        if found is not None:
+            return found
+    return None
+
+
+def _find_type(node: Any, wanted: str) -> dict[str, Any] | None:
+    """Depth-first search of a JSON-LD document for a node of ``@type`` wanted."""
+    if isinstance(node, dict):
+        declared = node.get("@type")
+        types = declared if isinstance(declared, list) else [declared]
+        if wanted in types:
+            return node
+        for value in node.values():
+            found = _find_type(value, wanted)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _find_type(value, wanted)
+            if found is not None:
+                return found
+    return None

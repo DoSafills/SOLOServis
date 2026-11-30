@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.2",
   "store": {
     "slug": "falabella-cl",
     "name": "Falabella Chile",
@@ -83,5 +83,15 @@
       "offer.price",
       "product.attributes.capacidad_litros"
     ]
+  },
+  "detail": {
+    "fields": {
+      "product.description": {
+        "mode": "jsonld",
+        "valuePath": "description",
+        "type": "string",
+        "transform": "strip_tags"
+      }
+    }
   }
 }

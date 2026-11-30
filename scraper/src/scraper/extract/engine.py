@@ -17,7 +17,7 @@ from scrapling import Selector
 
 from scraper.errors import ExtractionError
 from scraper.extract.fields import read_value, select
-from scraper.extract.jsonld import build_index, match_key, value_at
+from scraper.extract.jsonld import build_index, match_key, product_entity, value_at
 from scraper.extract.transforms import (
     apply_regex,
     apply_transform,
@@ -163,10 +163,23 @@ def extract_detail(
         if detail.external_id is not None
         else None
     )
+    # El JSON-LD de la ficha se lee una vez, no por campo (TAL-254).
+    entity = (
+        product_entity(html)
+        if any(field.source.mode == "jsonld" for field in detail.fields)
+        else None
+    )
 
     values: dict[str, Any] = {}
     for field_spec in detail.fields:
         if field_spec.source.template is not None:
+            continue
+        if field_spec.source.mode == "jsonld":
+            value = _read_jsonld_field(field_spec, entity, page_url, reasons)
+            if value is not None:
+                values[field_spec.path] = value
+            elif field_spec.required:
+                reasons.append(f"{field_spec.path}: required detail value not found")
             continue
         value = _read_field(
             root,
@@ -559,6 +572,40 @@ def _supplement_value(
     if isinstance(raw_value, str) and raw_value.strip():
         return raw_value.strip()
     return None
+
+
+def _read_jsonld_field(
+    field_spec: FieldSpec,
+    entity: dict[str, Any] | None,
+    page_url: str,
+    reasons: list[str],
+) -> Any:
+    """Read one ``mode: "jsonld"`` detail field from the page's Product entity.
+
+    Applies the same transform/regex/coercion pipeline as a selector field, so
+    a spec author can clean the text the same way. Returns ``None`` when the
+    page publishes no Product or the path is missing; that is not an error
+    unless the field is required.
+    """
+    if entity is None:
+        reasons.append(f"{field_spec.path}: the page publishes no JSON-LD Product")
+        return None
+    path = field_spec.source.value_path or ""
+    found = value_at(entity, path)
+    if found is None:
+        return None
+    text = str(found)
+    text = apply_regex(
+        apply_transform(text, field_spec.source.transform, page_url),
+        field_spec.source.regex,
+    )
+    if not text.strip():
+        return None
+    value, error = _coerce_field(field_spec, text, page_url)
+    if error:
+        reasons.append(f"{field_spec.path}: {error}")
+        return None
+    return value
 
 
 def _read_scalar(

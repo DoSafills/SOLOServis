@@ -8,6 +8,7 @@ costs the field or the whole item.
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
@@ -282,6 +283,18 @@ def _resolve_separator(text: str, separator: str) -> str:
     return text.replace(separator, ".") if separator == "," else text
 
 
+def strip_tags(text: str) -> str:
+    """Unescape HTML entities, drop tags and collapse the result to one line.
+
+    Las tiendas publican descripciones como HTML escapado dos veces
+    (``&amp;lt;p&amp;gt;`` en el JSON-LD), así que se desescapa hasta dos veces
+    y se quitan las etiquetas. Es lo que hace legible el texto en la ficha.
+    """
+    unescaped = html.unescape(html.unescape(text))
+    without_tags = re.sub(r"<[^>]+>", " ", unescaped)
+    return " ".join(without_tags.split())
+
+
 def apply_transform(text: str, transform: str | None, page_url: str) -> str:
     """Apply the spec-level transform before type coercion."""
     if not transform:
@@ -300,6 +313,8 @@ def apply_transform(text: str, transform: str | None, page_url: str) -> str:
         return slugify(text)
     if transform == "absolute_url":
         return normalize_url(text, page_url) or text
+    if transform == "strip_tags":
+        return strip_tags(text)
     raise ValueError(f"unknown transform {transform!r}")
 
 

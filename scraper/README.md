@@ -304,18 +304,23 @@ A value comes from exactly one of:
 | `{"attribute": "data-id"}` | Attribute of the card itself (no selector). |
 | `{"value": "CLP"}` | Constant. |
 | `{"template": "https://…/product/{externalId}"}` | Built from already-read values. |
+| `{"mode": "jsonld", "valuePath": "description"}` | Field of the page's JSON-LD `Product` (detail only). |
 
 Rules enforced at load time:
 
-* `selector`, `value` and `template` are mutually exclusive.
+* `selector`, `value`, `template` and `valuePath` are mutually exclusive.
+* `mode: "jsonld"` requires `valuePath` and is only valid under `detail`.
 * `attribute` implies `mode: "attr"`; `mode: "attr"` requires `attribute`.
 * A constant or template cannot also declare `mode`/`attribute`.
 * Templates may reference `{externalId}` and **non-template** field paths.
   Chaining templates is rejected, which makes cycles impossible.
 * `externalId` cannot be a template.
 
-Transforms (`transform`): `trim`, `collapse_ws`, `lower`, `upper`, `slugify`,
-`absolute_url`. They run on the raw string before type coercion.
+Transforms (`transform`): `trim`, `collapse_ws`, `strip_promo_edges`, `lower`,
+`upper`, `slugify`, `absolute_url`, `strip_tags`. They run on the raw string
+before type coercion. `strip_tags` desescapa entidades HTML (hasta dos niveles),
+quita las etiquetas y colapsa el resultado a una línea: es lo que hace legible
+la descripción de Falabella, que viene publicada como `&lt;p&gt;…`.
 
 `regex` (optional, only for values read from the page) keeps the part of the
 text that matches, after the transform and before type coercion: the first

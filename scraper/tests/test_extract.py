@@ -401,3 +401,25 @@ def test_el_modo_lista_conserva_los_vacios_para_atributos():
     html = '<ul class="a"><li></li><li>uno</li></ul>'
     value, error = read_value(Selector(html), ValueSpec(selector=".a li", mode="list"), "https://x.test/")
     assert error is None and value == ["", "uno"]
+
+
+# TAL-254: Falabella pinta la ficha con JavaScript, pero publica el Product en
+# el JSON-LD. El spec lo lee con mode: jsonld y strip_tags limpia el HTML.
+def test_la_descripcion_de_falabella_sale_del_jsonld(spec_by_slug):
+    from scraper.extract.engine import extract_detail
+
+    html = fixture_html("falabella-cl", "product.html")
+    result = extract_detail(
+        spec_by_slug["falabella-cl"], html, page_url="https://www.falabella.com/falabella-cl/product/136488156"
+    )
+    desc = result.values.get("product.description", "")
+    assert desc.startswith("Optimiza tu cocina")
+    assert "<p>" not in desc and "&lt;" not in desc
+    assert "Digital Inverter" in desc
+
+
+def test_strip_tags_desescala_dos_veces():
+    from scraper.extract.transforms import apply_transform
+
+    assert apply_transform("&amp;lt;p&amp;gt;Hola&amp;lt;/p&amp;gt;", "strip_tags", "") == "Hola"
+    assert apply_transform("<b>Uno</b>  <i>dos</i>", "strip_tags", "") == "Uno dos"

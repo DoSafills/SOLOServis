@@ -198,3 +198,24 @@ def test_store_ids_are_unique_and_pinned(specs):
         if spec.target_type == "service":
             assert spec.store_id == 0
             assert spec.provider_slug
+
+
+# TAL-254: el modo jsonld solo tiene sentido con una ruta, y solo en el detalle.
+def test_el_modo_jsonld_exige_valuePath():
+    raw = spec_raw("ripley-cl")
+    raw["detail"]["fields"]["product.description"] = {"mode": "jsonld", "type": "string"}
+    with pytest.raises(SpecError) as error:
+        parse_spec(raw, "test")
+    assert "valuePath" in str(error.value)
+
+
+def test_valuePath_sin_modo_jsonld_se_rechaza():
+    raw = spec_raw("ripley-cl")
+    raw["detail"]["fields"]["product.description"] = {
+        "selector": ".d",
+        "valuePath": "description",
+        "type": "string",
+    }
+    with pytest.raises(SpecError) as error:
+        parse_spec(raw, "test")
+    assert "valuePath" in str(error.value)
