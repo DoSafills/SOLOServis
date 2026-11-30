@@ -9,3 +9,4 @@ ALTER TABLE cart_item
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cart_item_user_service_offer
     ON cart_item(user_id, service_offer_id) WHERE service_offer_id IS NOT NULL;
+

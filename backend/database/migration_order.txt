@@ -139,3 +139,6 @@
 
 # TAL-255: parejas de productos dudosos para revisión humana (no se fusionan solas).
 053_product_match_candidate.sql
+
+# 054: atributos comerciales de ficha para refrigeradores.
+054_refrigerator_catalog_attributes.sql

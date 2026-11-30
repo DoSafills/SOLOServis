@@ -40,6 +40,7 @@ TRANSFORMS = frozenset(
         "trim",
         "collapse_ws",
         "strip_promo_edges",
+        "strip_store_references",
         "lower",
         "upper",
         "slugify",

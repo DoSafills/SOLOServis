@@ -12,13 +12,16 @@ import pytest
 from scraper.cli import _run_was_complete
 from scraper.db import repository as repo
 from scraper.errors import SpecError
-from scraper.extract.engine import extract_detail
+from scraper.extract.engine import apply_detail, extract_detail
 from scraper.fetch.client import Fetcher
 from scraper.models import (
     RUN_STATUS_FAILED,
     RUN_STATUS_SUCCESS,
     CrawlRules,
     FetchResult,
+    Item,
+    Offer,
+    Product,
 )
 from scraper.pipeline import execute
 from scraper.spec.schema import parse_spec
@@ -374,3 +377,15 @@ def test_detail_root_missing_is_a_warning_not_an_item():
     result = extract_detail(spec, "<html><body class='shop'></body></html>", page_url=PRODUCT_1)
     assert result.values == {}
     assert result.warnings and "matched nothing" in result.warnings[0]
+
+
+def test_first_detail_description_wins():
+    item = Item(
+        product=Product(name="One", category_slug="test"),
+        offer=Offer(price="1000.00"),
+        external_url=PRODUCT_1,
+    )
+
+    assert apply_detail(item, {"product.description": "First description"}) == []
+    assert apply_detail(item, {"product.description": "Later description"}) == []
+    assert item.product.description == "First description"

@@ -2445,7 +2445,7 @@ GET /comparisons/products/compare?ids=c5b9f86a-703b-4569-9902-0ccadfcdab60,bb0aa
 **productos que el usuario está comparando**. Vive en `internal/assistant/` y su
 configuración declarativa, el prompt y la allowlist de campos están en la carpeta
 raíz `assistant/`, copiada a `internal/assistant/assets/` para `go:embed`
-(`scripts/sync-assistant-assets.sh`; `--check` falla si divergen).
+(`node scripts/check-assistant.mjs --sync`; sin argumentos falla si divergen).
 
 Proveedores (`AI_PROVIDER`): `auto` (por defecto) usa Gemini si existe
 `AI_API_KEY`; sin clave la ruta responde 503 `ai_unavailable` y **no** arma una

@@ -3,7 +3,7 @@
 // comparación: el cliente solo envía los IDs de los productos y la pregunta.
 //
 // La configuración y el prompt viven en assistant/ (raíz del repo) y se copian
-// a assets/ con scripts/sync-assistant-assets.sh para poder embeberlos con
+// a assets/ con scripts/check-assistant.mjs --sync para poder embeberlos con
 // go:embed.
 package assistant
 

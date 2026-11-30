@@ -17,13 +17,20 @@ from scrapling import Selector
 
 from scraper.errors import ExtractionError
 from scraper.extract.fields import read_value, select
-from scraper.extract.jsonld import build_index, match_key, value_at
+from scraper.extract.jsonld import (
+    build_index,
+    match_key,
+    product_properties,
+    product_value,
+    value_at,
+)
 from scraper.extract.transforms import (
     apply_regex,
     apply_transform,
     coerce,
     coerce_condition,
     coerce_currency,
+    collapse_ws,
 )
 from scraper.models import (
     TARGET_SERVICE,
@@ -181,6 +188,43 @@ def extract_detail(
             values[field_spec.path] = value
         elif field_spec.required:
             reasons.append(f"{field_spec.path}: required detail value not found")
+
+    description_field = next(
+        (field for field in detail.fields if field.path == "product.description"), None
+    )
+    if description_field is not None and "product.description" not in values:
+        jsonld_description = product_value(html, "description")
+        if isinstance(jsonld_description, str) and jsonld_description.strip():
+            normalized = apply_regex(
+                apply_transform(jsonld_description, description_field.source.transform, page_url),
+                description_field.source.regex,
+            )
+            if normalized.strip():
+                converted, error = _coerce_field(description_field, normalized, page_url)
+                if error is None and converted is not None:
+                    values["product.description"] = converted
+
+    properties = {**product_properties(html), **_table_properties(html)}
+    property_aliases = {
+        "hecho_en": ("Hecho en", "País de origen", "Pais de origen"),
+        "condicion_producto": ("Condición del producto", "Condicion del producto"),
+        "tipo_producto": ("Tipo", "Tipo de producto"),
+        "alimentacion": ("Alimentación", "Alimentacion"),
+        "numero_certificacion": (
+            "Número de certificación",
+            "Numero de certificacion",
+        ),
+    }
+    for field_spec in detail.fields:
+        prefix = "product.attributes."
+        if not field_spec.path.startswith(prefix) or field_spec.path in values:
+            continue
+        aliases = property_aliases.get(field_spec.path[len(prefix) :], ())
+        raw_value = next((properties[name] for name in aliases if name in properties), None)
+        if raw_value:
+            converted, error = _coerce_field(field_spec, raw_value, page_url)
+            if error is None and converted is not None:
+                values[field_spec.path] = converted
     for field_spec in detail.fields:
         if field_spec.source.template is None:
             continue
@@ -206,6 +250,26 @@ def extract_detail(
     )
 
 
+def _table_properties(markup: str) -> dict[str, str]:
+    """Lee las filas de especificaciones técnicas publicadas por una tienda.
+
+    @param markup HTML de la ficha del producto.
+    @returns Mapa ``nombre de especificación`` → ``valor``.
+    @why Falabella publica la ficha en tablas HTML, no siempre en JSON-LD.
+    """
+    result: dict[str, str] = {}
+    for row in Selector(markup).css("table.specification-table tr"):
+        names = row.css("th.property-name")
+        values = row.css("td.property-value")
+        if not names or not values:
+            continue
+        name = collapse_ws(names[0].get_all_text(separator=" ", strip=True))
+        value = collapse_ws(values[0].get_all_text(separator=" ", strip=True))
+        if name and value:
+            result[name] = value
+    return result
+
+
 def apply_detail(item: Item, values: dict[str, Any]) -> list[str]:
     """Merge detail values onto ``item``; revert if the result is invalid.
 
@@ -226,6 +290,9 @@ def apply_detail(item: Item, values: dict[str, Any]) -> list[str]:
         replace(item.service_offer) if item.service_offer is not None else None
     )
     for path, value in values.items():
+        # Keep the first usable detail-page description as the canonical one.
+        if path == "product.description" and item.product.description:
+            continue
         _set_path(item, path, value)
     errors = validate_item(item)
     if errors:

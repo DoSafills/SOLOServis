@@ -12,6 +12,7 @@ import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
+from html import unescape
 from urllib.parse import urljoin, urlparse, urlunparse
 
 from scraper.models import money_text
@@ -101,6 +102,12 @@ _PROMOTIONAL_SUFFIX_RE = re.compile(
     rf"(?P<separator>\s*[-:]\s*|\s+)(?P<term>{_PROMOTIONAL_TERM_PATTERN})$",
     re.IGNORECASE,
 )
+_STORE_REFERENCE_RE = re.compile(
+    r"\s+(?:en|desde|disponible en|encuéntralo en|encuentralo en|compra en)\s+"
+    r"(?:ripley|falabella|paris|lider|mercado libre)(?:\.com)?\b[^.]*\.?",
+    re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def collapse_ws(text: str) -> str:
@@ -143,6 +150,19 @@ def strip_promotional_edges(text: str) -> str:
 
         return result
     return result
+
+
+def strip_store_references(text: str) -> str:
+    """Elimina frases promocionales que presentan una tienda como fuente.
+
+    @param text Descripción obtenida desde la ficha de un producto.
+    @returns La descripción normalizada sin llamados comerciales a una tienda.
+    @why La descripción pertenece al producto común, no a una publicación concreta.
+    """
+    result = unescape(text or "")
+    result = _HTML_TAG_RE.sub(" ", result)
+    result = _STORE_REFERENCE_RE.sub(" ", result)
+    return collapse_ws(result).strip(" .,-")
 
 
 def slugify(text: str) -> str:
@@ -292,6 +312,8 @@ def apply_transform(text: str, transform: str | None, page_url: str) -> str:
         return collapse_ws(text)
     if transform == "strip_promo_edges":
         return strip_promotional_edges(text)
+    if transform == "strip_store_references":
+        return strip_store_references(text)
     if transform == "lower":
         return text.lower()
     if transform == "upper":

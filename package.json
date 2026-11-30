@@ -21,10 +21,10 @@
       "pnpm --dir fronted exec oxfmt"
     ],
     "assistant/**/*": [
-      "bash scripts/check-assistant.sh"
+      "node scripts/check-assistant.mjs"
     ],
     "backend/internal/assistant/**/*": [
-      "bash scripts/check-assistant.sh"
+      "node scripts/check-assistant.mjs"
     ]
   },
   "scripts": {

@@ -11,6 +11,8 @@ import (
 // Los archivos se copian desde assistant/ con scripts/sync-assistant-assets.sh.
 // Solo se embebe lo que el backend usa en tiempo de ejecución o lo que los
 // tests necesitan leer sin depender de rutas del repo.
+// Los archivos se copian desde assistant/ con scripts/check-assistant.mjs --sync.
+// Solo se embebe lo que el backend usa en tiempo de ejecución.
 //
 //go:embed assets/config/ai.config.json assets/config/limits.json assets/prompts/system.es.md assets/context/allowed-fields.json assets/context/example-comparison.json assets/evals/cases.json
 var embedded embed.FS

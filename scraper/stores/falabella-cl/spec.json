@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "store": {
     "slug": "falabella-cl",
     "name": "Falabella Chile",
@@ -71,6 +71,37 @@
         "from": "jsonld",
         "matchBy": { "attribute": "data-key" },
         "valuePath": "image"
+      }
+    }
+  },
+  "detail": {
+    "root": "html",
+    "detect": "body",
+    "fields": {
+      "product.description": {
+        "selector": "[data-testid=\"product-description\"], .product-description, .description-container p",
+        "type": "string",
+        "transform": "strip_store_references"
+      },
+      "product.attributes.hecho_en": {
+        "selector": ".jsonld-only",
+        "type": "string"
+      },
+      "product.attributes.condicion_producto": {
+        "selector": ".jsonld-only",
+        "type": "string"
+      },
+      "product.attributes.tipo_producto": {
+        "selector": ".jsonld-only",
+        "type": "string"
+      },
+      "product.attributes.alimentacion": {
+        "selector": ".jsonld-only",
+        "type": "string"
+      },
+      "product.attributes.numero_certificacion": {
+        "selector": ".jsonld-only",
+        "type": "string"
       }
     }
   },

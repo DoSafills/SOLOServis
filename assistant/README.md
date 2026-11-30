@@ -109,9 +109,9 @@ proveedor.
 Go no puede hacer `//go:embed` de una carpeta fuera del módulo `backend/`, así
 que la fuente de verdad vive aquí y se copia al backend:
 
-1. `scripts/sync-assistant-assets.sh` copia `config/`, `prompts/` y `context/` a
-   `backend/internal/assistant/assets/`. El modo `--check` falla si están
-   desincronizados (para CI).
+1. `node scripts/check-assistant.mjs --sync` copia `config/`, `prompts/` y
+   `context/` a `backend/internal/assistant/assets/`; sin `--sync` falla si están
+   desincronizados (lo usa el pre-commit).
 2. `backend/internal/assistant/` embebe esa copia con `go:embed`, arma el
    contexto desde PostgreSQL, aplica los límites y llama al proveedor
    (`provider.go`), con timeout y reintentos.
@@ -126,10 +126,11 @@ que la fuente de verdad vive aquí y se copia al backend:
 5. `fronted/src/services/api/assistant.ts` y la ventana
    `ComparisonAssistantCard` en `ProductComparisonPage.tsx` consumen la ruta y
    muestran los estados de error sin afectar la comparación.
-6. `scripts/check-assistant.sh` es el pre-commit del asistente: valida que los
+6. `scripts/check-assistant.mjs` es el pre-commit del asistente: valida que los
    assets estén sincronizados y corre los tests que fijan el contrato (respuesta
    solo del modelo, contexto desde la matriz y 503 sin clave). `lint-staged` lo
    ejecuta cuando el commit toca `assistant/` o `backend/internal/assistant/`.
+   Con `--sync` copia los assets; `SKIP_ASSISTANT_CHECK=1` lo omite.
 
 La caché es en memoria por hash de IDs ordenados + pregunta normalizada, TTL 24 h
 (configurable en `config/limits.json`). No sustituye a Redis: el caché se pierde

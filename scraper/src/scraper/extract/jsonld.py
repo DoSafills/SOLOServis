@@ -103,6 +103,63 @@ def value_at(entry: dict[str, Any], path: str) -> Any:
     return current
 
 
+def product_value(markup: str, path: str) -> Any:
+    """Lee un campo del primer objeto JSON-LD de tipo Product.
+
+    @param markup HTML completo de la ficha del producto.
+    @param path Ruta separada por puntos dentro del objeto Product.
+    @returns El valor publicado por la tienda o ``None`` si no existe.
+    @why Algunas fichas renderizan la descripción solo en JSON-LD y no en un nodo CSS.
+    """
+    for payload in _script_payloads(markup):
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        for node in _walk(data):
+            if not isinstance(node, dict):
+                continue
+            node_type = node.get("@type")
+            types = node_type if isinstance(node_type, list) else [node_type]
+            if "Product" in types:
+                return value_at(node, path)
+    return None
+
+
+def product_properties(markup: str) -> dict[str, str]:
+    """Index the named ``additionalProperty`` values of a JSON-LD product.
+
+    @param markup HTML completo de la ficha.
+    @returns Mapa de nombre visible de especificación a valor textual.
+    @why Las tiendas publican fichas técnicas como propiedades estructuradas.
+    """
+    for payload in _script_payloads(markup):
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        for node in _walk(data):
+            if not isinstance(node, dict):
+                continue
+            node_type = node.get("@type")
+            types = node_type if isinstance(node_type, list) else [node_type]
+            if "Product" not in types:
+                continue
+            properties = node.get("additionalProperty")
+            if not isinstance(properties, list):
+                continue
+            result: dict[str, str] = {}
+            for item in properties:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                value = item.get("value")
+                if isinstance(name, str) and value not in (None, ""):
+                    result[name.strip()] = str(value).strip()
+            return result
+    return {}
+
+
 def _script_payloads(markup: str) -> Iterator[str]:
     """Yield the text of every JSON-LD script, HTML entities decoded.
 
@@ -152,4 +209,11 @@ def _walk(node: Any) -> Iterator[Any]:
             yield from _walk(value)
 
 
-__all__ = ["build_index", "match_key", "product_key", "value_at"]
+__all__ = [
+    "build_index",
+    "match_key",
+    "product_key",
+    "product_properties",
+    "product_value",
+    "value_at",
+]

@@ -8,7 +8,7 @@ import pytest
 from conftest import fixture_html
 
 from scraper.extract.engine import apply_detail, extract_detail, extract_page
-from scraper.extract.transforms import apply_regex, coerce
+from scraper.extract.transforms import apply_regex, coerce, strip_store_references
 from scraper.models import Item, Offer, Product, Source
 
 
@@ -23,6 +23,20 @@ def _extract(spec, html):
         config_id=3,
         scraped_at="2026-11-03T00:00:00Z",
     )
+
+
+def test_description_removes_store_promotion_without_losing_product_text():
+    """La descripción común no debe promocionar la tienda de origen."""
+    raw = "Refrigerador eficiente. Encuéntralo en Ripley."
+
+    assert strip_store_references(raw) == "Refrigerador eficiente"
+
+
+def test_description_decodes_embedded_html():
+    """Las descripciones JSON-LD se entregan como texto visible, no como HTML."""
+    raw = "&lt;p&gt;Gran capacidad&lt;/p&gt; &lt;p&gt;Sistema No Frost&lt;/p&gt;"
+
+    assert strip_store_references(raw) == "Gran capacidad Sistema No Frost"
 
 
 def test_falabella_reads_template_url_and_money(spec_by_slug):
