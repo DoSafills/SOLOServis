@@ -13,7 +13,12 @@ data:
   SCRAPER_API_HOST: 0.0.0.0
   SCRAPER_API_PORT: "8095"
   SCRAPER_MAX_PAGES: "20"
-  SCRAPER_MAX_CRAWL_PAGES: "200"
+  # Con 19 categorías el presupuesto de fichas se reparte entre todas.
+  SCRAPER_MAX_CRAWL_PAGES: "600"
+  # Retención: solo las últimas 2 corridas conservan páginas e ítems.
+  SCRAPER_PAGE_RETENTION_RUNS: "2"
+  # listing: primera página de cada listado y fallos; all: todo (depurar).
+  SCRAPER_SAVE_PAGE_HTML: listing
   SCRAPER_RATE_LIMIT: 30/min
   SCRAPER_TIMEOUT: "20"
   SCRAPER_MAX_RETRIES: "3"

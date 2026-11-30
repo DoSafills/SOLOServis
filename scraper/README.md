@@ -970,12 +970,14 @@ in `SCRAPED_DATA` and the catalog for replay.
 | `SCRAPER_DB_PATH` | `<data>/scraper.db` | SQLite file. |
 | `SCRAPER_STORES_DIR` | `stores` | Directory of `<slug>/spec.json`. |
 | `SCRAPER_CATALOG_DIR` | `<data>/catalog` | Per-store JSON output. |
-| `SCRAPER_RUNS_DIR` | `<data>/runs` | `run.json` and page HTML. |
+| `SCRAPER_RUNS_DIR` | `<data>/runs` | `run.json` y el HTML que permite la política de páginas. |
 | `SCRAPER_REJECTS_DIR` | `<data>/rejected` | Rejected cards per run. |
 | `SCRAPER_TASKS_DIR` | `<data>/tasks` | Task JSON files and `state.json`. |
 | `SCRAPER_MAX_CONCURRENCY` | `4` | Pages fetched concurrently in the crawl phase. |
 | `SCRAPER_MAX_PAGES` | `20` | Hard cap on listing pagination. |
-| `SCRAPER_MAX_CRAWL_PAGES` | `200` | Hard cap on the crawl/detail phase. |
+| `SCRAPER_MAX_CRAWL_PAGES` | `600` | Tope global de fichas de detalle, repartido entre los listados de la corrida. |
+| `SCRAPER_PAGE_RETENTION_RUNS` | `2` | Corridas terminadas por configuración que conservan páginas e ítems; las anteriores se podan al empezar una corrida. |
+| `SCRAPER_SAVE_PAGE_HTML` | `listing` | Qué HTML se guarda en disco: `listing` (primera página de cada listado y fallos), `all` (todo, para depurar) o `none`. |
 | `SCRAPER_MAX_PARALLEL_TASKS` | `2` | Runs that may execute at the same time. |
 | `SCRAPER_SCHEDULER_ENABLED` | `true` | Start the recurring scheduler with `serve`. |
 | `SCRAPER_SCHEDULER_TICK` | `5` | Seconds between scheduler checks. |
@@ -993,6 +995,27 @@ in `SCRAPED_DATA` and the catalog for replay.
 | `INGESTION_TIMEOUT` | `15` | Ingestion request timeout. |
 | `INGESTION_BATCH_SIZE` | `100` | Items per batch (1..100). |
 | `INGESTION_MAX_RETRIES` | `3` | Retries for transient failures. |
+
+### 9.1 Uso de disco
+
+Una corrida de 19 categorías produce cientos de páginas; guardar todo el HTML
+llena el volumen de 1 Gi. Desde el issue #208:
+
+* **SQLite** conserva las páginas de listado y los ítems. El HTML de una ficha
+  de detalle **no se persiste** por defecto: ya se usó para enriquecer el ítem.
+* **Disco:** con `SCRAPER_SAVE_PAGE_HTML=listing` se guarda la primera página
+  de cada listado y cualquier página fallida, que es lo que sirve para depurar
+  un spec roto. `all` guarda todo (solo para diagnóstico) y `none` no escribe
+  archivos.
+* **Retención:** al empezar una corrida se podan páginas e ítems de las
+  corridas terminadas más antiguas, conservando `SCRAPER_PAGE_RETENTION_RUNS`
+  por configuración. La fila de `SCRAPE_RUN` y el catálogo quedan.
+* **Espacio mínimo:** si quedan menos de 50 MB, la corrida termina con
+  `StorageFullError` y un mensaje claro en vez de dejar a SQLite esperando con
+  el disco al 100 %.
+
+El tope global `SCRAPER_MAX_CRAWL_PAGES=600` deja que las 19 categorías reciban
+descripción sin guardar el HTML de las fichas.
 
 ---
 

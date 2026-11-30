@@ -59,3 +59,20 @@ def test_short_internal_token_fallback_is_rejected() -> None:
 def test_empty_control_api_token_still_starts() -> None:
     """Without a token the process starts and the protected routes answer 503."""
     assert load_settings({}).api_token == ""
+
+
+def test_storage_defaults_keep_detail_html_out_of_the_volume() -> None:
+    settings = load_settings({})
+    assert settings.save_page_html == "listing"
+    assert settings.page_retention_runs == 2
+    assert settings.max_crawl_pages == 600
+
+
+def test_unknown_page_html_policy_is_rejected() -> None:
+    with pytest.raises(ConfigError, match="SCRAPER_SAVE_PAGE_HTML"):
+        load_settings({"SCRAPER_SAVE_PAGE_HTML": "everything"})
+
+
+def test_retention_needs_at_least_one_run() -> None:
+    with pytest.raises(ConfigError, match="SCRAPER_PAGE_RETENTION_RUNS"):
+        load_settings({"SCRAPER_PAGE_RETENTION_RUNS": "0"})

@@ -83,7 +83,15 @@ class Settings:
 
     max_concurrency: int = 4
     max_pages: int = 20
-    max_crawl_pages: int = 200
+    #: Tope global de fichas de detalle. Con 19 categorías hay que repartirlo:
+    #: 600 alcanza para que todas reciban descripción sin guardar el HTML.
+    max_crawl_pages: int = 600
+    #: Cuántas corridas terminadas conservan páginas e ítems en SQLite y en
+    #: ``runs/<id>/pages``. Se podan las anteriores al empezar una corrida.
+    page_retention_runs: int = 2
+    #: Qué HTML se guarda en disco: ``listing`` (primera página de cada
+    #: listado y fallos), ``all`` (todo, para depurar) o ``none``.
+    save_page_html: str = "listing"
     rate_limit: str = "60/min"
     timeout: float = 15.0
     max_retries: int = 3
@@ -164,7 +172,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         tasks_dir=Path(source.get("SCRAPER_TASKS_DIR", str(data_dir / "tasks"))),
         max_concurrency=_int(source, "SCRAPER_MAX_CONCURRENCY", 4),
         max_pages=_int(source, "SCRAPER_MAX_PAGES", 20),
-        max_crawl_pages=_int(source, "SCRAPER_MAX_CRAWL_PAGES", 200),
+        max_crawl_pages=_int(source, "SCRAPER_MAX_CRAWL_PAGES", 600),
+        page_retention_runs=_int(source, "SCRAPER_PAGE_RETENTION_RUNS", 2),
+        save_page_html=source.get("SCRAPER_SAVE_PAGE_HTML", "listing").strip().lower(),
         rate_limit=source.get("SCRAPER_RATE_LIMIT", "60/min"),
         timeout=_float(source, "SCRAPER_TIMEOUT", 15.0),
         max_retries=_int(source, "SCRAPER_MAX_RETRIES", 3),
@@ -191,6 +201,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         raise ConfigError("SCRAPER_MAX_PAGES must be >= 1")
     if settings.max_crawl_pages < 1:
         raise ConfigError("SCRAPER_MAX_CRAWL_PAGES must be >= 1")
+    if settings.page_retention_runs < 1:
+        raise ConfigError("SCRAPER_PAGE_RETENTION_RUNS must be >= 1")
+    if settings.save_page_html not in {"listing", "all", "none"}:
+        raise ConfigError(
+            "SCRAPER_SAVE_PAGE_HTML must be one of: listing, all, none"
+        )
     if settings.max_parallel_tasks < 1:
         raise ConfigError("SCRAPER_MAX_PARALLEL_TASKS must be >= 1")
     if settings.scheduler_tick < 0.1:
