@@ -137,7 +137,17 @@ _SUPPLEMENT_KEYS = frozenset({"from", "matchBy", "valuePath"})
 SUPPLEMENT_SOURCES = frozenset({"jsonld"})
 _VALUE_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)*$")
 _VALUE_KEYS = frozenset(
-    {"selector", "mode", "attribute", "valuePath", "transform", "regex", "value", "template"}
+    {
+        "selector",
+        "mode",
+        "attribute",
+        "valuePath",
+        "fallback",
+        "transform",
+        "regex",
+        "value",
+        "template",
+    }
 )
 _FIELD_KEYS = frozenset(
     {
@@ -145,6 +155,7 @@ _FIELD_KEYS = frozenset(
         "mode",
         "attribute",
         "valuePath",
+        "fallback",
         "transform",
         "regex",
         "type",
@@ -255,7 +266,25 @@ def _value_spec(
     if template and not allow_template:
         raise _fail(path, where, "'template' is not allowed here")
     value_path = _string(path, f"{where}.valuePath", obj.get("valuePath"), required=False)
-    declared = sum(1 for item in (selector, has_value, template, value_path) if item)
+    fallback_raw = obj.get("fallback")
+    fallback: tuple[ValueSpec, ...] = ()
+    if fallback_raw is not None:
+        if not isinstance(fallback_raw, list) or not fallback_raw:
+            raise _fail(path, f"{where}.fallback", "must be a non-empty list")
+        parsed: list[ValueSpec] = []
+        for index, item in enumerate(fallback_raw):
+            option = _value_spec(
+                path,
+                f"{where}.fallback[{index}]",
+                item,
+                allow_value=False,
+                allow_template=False,
+            )
+            if option.fallback:
+                raise _fail(path, f"{where}.fallback[{index}]", "fallback cannot nest")
+            parsed.append(option)
+        fallback = tuple(parsed)
+    declared = sum(1 for item in (selector, has_value, template, value_path, fallback) if item)
     if declared > 1:
         raise _fail(
             path,
@@ -305,6 +334,7 @@ def _value_spec(
         mode=mode,
         attribute=attribute,
         value_path=value_path,
+        fallback=fallback,
         transform=transform,
         regex=regex,
         value=obj.get("value") if has_value else None,

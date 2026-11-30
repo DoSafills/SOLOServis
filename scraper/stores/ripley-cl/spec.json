@@ -75,9 +75,12 @@
   "detail": {
     "fields": {
       "product.description": {
-        "selector": ".description-container p",
         "type": "string",
-        "transform": "collapse_ws"
+        "transform": "collapse_ws",
+        "fallback": [
+          { "selector": ".description-container p" },
+          { "selector": "ul.short-description-list" }
+        ]
       }
     }
   }

@@ -121,6 +121,9 @@ class ValueSpec:
     #: Ruta dentro del JSON-LD de la página (solo con ``mode="jsonld"``), por
     #: ejemplo ``description`` o ``offers.0.price``.
     value_path: str | None = None
+    #: Alternativas en orden: se usa la primera que devuelva texto. Cada una es
+    #: un ``ValueSpec`` que solo declara de dónde leer (selector, modo, atributo).
+    fallback: tuple[ValueSpec, ...] = ()
     transform: str | None = None
     regex: str | None = None
     value: Any = None

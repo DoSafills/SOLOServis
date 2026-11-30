@@ -219,3 +219,14 @@ def test_valuePath_sin_modo_jsonld_se_rechaza():
     with pytest.raises(SpecError) as error:
         parse_spec(raw, "test")
     assert "valuePath" in str(error.value)
+
+
+def test_el_respaldo_no_puede_anidarse():
+    raw = spec_raw("ripley-cl")
+    raw["detail"]["fields"]["product.description"] = {
+        "type": "string",
+        "fallback": [{"fallback": [{"selector": ".a"}]}],
+    }
+    with pytest.raises(SpecError) as error:
+        parse_spec(raw, "test")
+    assert "fallback" in str(error.value)

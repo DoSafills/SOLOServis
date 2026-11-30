@@ -28,6 +28,19 @@ def read_value(node: Selector, spec: ValueSpec, page_url: str) -> tuple[Any, str
     Returns ``(raw_value, error)``. ``raw_value`` is a string, a list of
     strings, or ``None`` when the selector matched nothing.
     """
+    # Alternativas: la primera que devuelva texto gana. Un modo lista dentro de
+    # un respaldo se une con espacios: el autor ya declaró que sirve cualquiera.
+    if spec.fallback:
+        for option in spec.fallback:
+            value, error = read_value(node, option, page_url)
+            if error:
+                return None, error
+            if isinstance(value, list):
+                value = " ".join(str(entry) for entry in value if str(entry).strip())
+            if value is not None and str(value).strip():
+                return value, None
+        return None, None
+
     if spec.value is not None:
         return spec.value, None
     if spec.template is not None:

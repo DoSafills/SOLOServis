@@ -423,3 +423,32 @@ def test_strip_tags_desescala_dos_veces():
 
     assert apply_transform("&amp;lt;p&amp;gt;Hola&amp;lt;/p&amp;gt;", "strip_tags", "") == "Hola"
     assert apply_transform("<b>Uno</b>  <i>dos</i>", "strip_tags", "") == "Uno dos"
+
+
+# TAL-254: hay fichas de Ripley con el párrafo vacío y el texto solo en las
+# viñetas de "Lo que tienes que saber"; el respaldo del spec las usa.
+def test_la_descripcion_de_ripley_cae_a_las_vinetas(spec_by_slug):
+    from scraper.extract.engine import extract_detail
+
+    html = fixture_html("ripley-cl", "product-bullets.html")
+    result = extract_detail(
+        spec_by_slug["ripley-cl"], html, page_url="https://simple.ripley.cl/p/1"
+    )
+    desc = result.values.get("product.description", "")
+    assert desc.startswith("Capacidad total de 384 litros")
+    assert "Inverter" in desc
+
+
+def test_el_respaldo_usa_la_primera_alternativa_con_texto():
+    from scrapling import Selector
+
+    from scraper.extract.fields import read_value
+    from scraper.models import ValueSpec
+
+    html = '<div><span class="a"></span><span class="b">segunda</span></div>'
+    spec = ValueSpec(
+        selector=None,
+        fallback=(ValueSpec(selector=".a"), ValueSpec(selector=".b")),
+    )
+    value, error = read_value(Selector(html), spec, "https://x.test/")
+    assert error is None and value == "segunda"
