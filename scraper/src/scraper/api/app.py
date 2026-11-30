@@ -47,6 +47,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from scraper.api.logging import configure_logging
 from scraper.api.manager import RunManager
 from scraper.api.models import (
     CreateTaskRequest,
@@ -81,7 +82,12 @@ bearer = HTTPBearer(auto_error=False)
 
 
 def create_app(settings: Settings, manager: RunManager | None = None) -> FastAPI:
-    """Build the app. Tests pass a manager with an injected transport."""
+    """Build the app. Tests pass a manager with an injected transport.
+
+    Antes de montar nada se ajusta el logging: las sondas fuera del access log y
+    las líneas de Scrapling sin duplicar (TAL-249).
+    """
+    configure_logging()
     runner = manager
 
     @asynccontextmanager

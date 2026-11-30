@@ -171,7 +171,9 @@ async def execute(
                 error = str(
                     EmptyListingError(
                         f"{spec.slug}: the first listing page produced no cards; "
-                        f"check 'listing.root' ({spec.listing.root!r}) against the live page"
+                        f"this is usually a block or a redirect to a verification "
+                        f"page, not only a stale 'listing.root' "
+                        f"({spec.listing.root!r}); check the saved HTML"
                     )
                 )
             break
