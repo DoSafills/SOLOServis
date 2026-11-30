@@ -373,3 +373,31 @@ def test_ripley_detail_reads_the_product_description(spec_by_slug):
     )
     assert apply_detail(item, result.values) == []
     assert item.product.description == description
+
+
+# TAL-254: Ripley publica la ficha con <p> vacíos antes del párrafo real; el
+# selector `.description-container p` matchea cuatro y solo el segundo trae el
+# texto, así que quedarse con el primero dejaba el producto sin descripción.
+def test_un_nodo_vacio_no_es_un_valor():
+    from scrapling import Selector
+
+    from scraper.extract.fields import read_value
+    from scraper.models import ValueSpec
+
+    html = '<div class="description-container"><h2>Refri</h2><p></p><p>Texto real</p></div>'
+    value, error = read_value(
+        Selector(html), ValueSpec(selector=".description-container p"), "https://x.test/p/1"
+    )
+    assert error is None and value == "Texto real"
+
+
+def test_el_modo_lista_conserva_los_vacios_para_atributos():
+    """El cambio no toca las listas: un atributo vacío sigue contando."""
+    from scrapling import Selector
+
+    from scraper.extract.fields import read_value
+    from scraper.models import ValueSpec
+
+    html = '<ul class="a"><li></li><li>uno</li></ul>'
+    value, error = read_value(Selector(html), ValueSpec(selector=".a li", mode="list"), "https://x.test/")
+    assert error is None and value == ["", "uno"]

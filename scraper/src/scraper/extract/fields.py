@@ -38,21 +38,24 @@ def read_value(node: Selector, spec: ValueSpec, page_url: str) -> tuple[Any, str
         elements = select(node, spec.selector)
         if not elements:
             return None, None
-        target = elements[0]
     else:
         elements = [node]
-        target = node
 
     if spec.mode == "attr":
         if not spec.attribute:
             return None, "mode 'attr' without an attribute"
-        return target.attrib.get(spec.attribute), None
+        return elements[0].attrib.get(spec.attribute), None
     if spec.mode == "html":
-        return target.html_content, None
+        return elements[0].html_content, None
     if spec.mode == "list":
         return [
-            _text(element) for element in (elements if spec.selector else [target])
+            _text(element) for element in (elements if spec.selector else [node])
         ], None
+    # Modo texto: se toma el primer nodo CON texto. Ripley publica la ficha con
+    # <p> vacíos antes del párrafo real (`.description-container p` matchea
+    # cuatro y solo el segundo trae la descripción), así que quedarse con el
+    # primero devolvía vacío. Un nodo sin texto no es un valor.
+    target = next((element for element in elements if _text(element).strip()), elements[0])
     return _text(target), None
 
 
