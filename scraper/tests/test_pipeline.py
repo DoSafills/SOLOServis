@@ -110,7 +110,11 @@ def test_pipeline_paginates_dedupes_and_persists(settings, spec_by_slug):
 
     items = repo.run_items(settings.db_path, result.run_id)
     assert {item["externalId"] for item in items} == {"RIP-2001", "RIP-2002", "RIP-2003"}
-    assert len(repo.run_pages(settings.db_path, result.run_id)) == 5
+    # #208: las fichas de detalle ya no se persisten. Quedan las dos páginas
+    # del listado en SQLite y solo el archivo de la primera.
+    assert len(repo.run_pages(settings.db_path, result.run_id)) == 2
+    pages_dir = settings.runs_dir / str(result.run_id) / "pages"
+    assert len(list(pages_dir.iterdir())) == 1
 
     record = repo.get_run(settings.db_path, result.run_id)
     assert record.status == RUN_STATUS_SUCCESS
@@ -382,3 +386,32 @@ def test_global_detail_budget_is_shared_between_listings(settings, spec_by_slug)
     )
     # El presupuesto agotado sólo afecta descripciones: los ítems están completos.
     assert result.catalog is not None and result.catalog.complete is True
+
+
+def test_save_page_html_all_persists_every_page(settings, spec_by_slug):
+    """Con ``save_page_html=all`` se conserva el HTML de las fichas también."""
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
+    pages = ripley_pages(fixture_html("ripley-cl"), PAGE_2)
+    verbose = replace(settings, save_page_html="all")
+
+    result = _run(verbose, spec, pages)
+
+    assert result.status == RUN_STATUS_SUCCESS
+    assert len(repo.run_pages(verbose.db_path, result.run_id)) == 5
+    pages_dir = verbose.runs_dir / str(result.run_id) / "pages"
+    assert len(list(pages_dir.iterdir())) == 5
+
+
+def test_low_disk_stops_the_run_with_a_clear_error(settings, spec_by_slug, monkeypatch):
+    """Sin espacio la corrida falla con causa visible, no se queda esperando."""
+    spec = first_listing_only(spec_by_slug["ripley-cl"])
+    monkeypatch.setattr(
+        "scraper.pipeline.shutil.disk_usage",
+        lambda _path: SimpleNamespace(free=0, total=1, used=1),
+    )
+
+    result = _run(settings, spec, {RIPLEY_PAGE_1: fixture_html("ripley-cl")})
+
+    assert result.status == RUN_STATUS_FAILED
+    assert result.error is not None and "sin espacio" in result.error
+    assert any("sin espacio" in warning for warning in result.warnings)

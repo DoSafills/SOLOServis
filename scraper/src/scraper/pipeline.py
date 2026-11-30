@@ -17,9 +17,13 @@ request drains the page in flight and finalizes the run as ``failed`` with
 from __future__ import annotations
 
 import asyncio
+import errno
+import shutil
+import sqlite3
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -27,7 +31,12 @@ from scrapling import Selector
 
 from scraper.config import Settings
 from scraper.db import repository as repo
-from scraper.errors import EmptyListingError, ExtractionError, IngestionError
+from scraper.errors import (
+    EmptyListingError,
+    ExtractionError,
+    IngestionError,
+    StorageFullError,
+)
 from scraper.extract.engine import (
     RejectedItem,
     apply_detail,
@@ -98,6 +107,14 @@ async def execute(
     error: str | None = None
 
     previous = await _previous_items(settings, config.id)
+    # Retención: las corridas viejas no pueden llenar el volumen. Se conservan
+    # las últimas ``page_retention_runs`` de cada configuración.
+    await asyncio.to_thread(
+        repo.prune_run_data,
+        settings.db_path,
+        keep_runs=settings.page_retention_runs,
+        runs_dir=settings.runs_dir,
+    )
     fetched_urls: set[str] = set()
     started_at = _now_iso()
     saved_pages = 0
@@ -113,25 +130,44 @@ async def execute(
     for listing in listings:
         label = listing.label or listing.category_slug or listing.url
         before = len(items)
-        listing_error, listing_complete, saved_pages, details_used = await _crawl_listing(
-            settings,
-            spec=spec,
-            listing=listing,
-            source=store_source,
-            config=config,
-            run_id=run_id,
-            stop=stop,
-            fetcher=fetcher,
-            counters=counters,
-            items=items,
-            items_by_id=items_by_id,
-            items_by_url=items_by_url,
-            rejects=rejects,
-            warnings=warnings,
-            fetched_urls=fetched_urls,
-            saved_pages=saved_pages,
-            detail_budget=detail_budget,
-        )
+        try:
+            listing_error, listing_complete, saved_pages, details_used = await _crawl_listing(
+                settings,
+                spec=spec,
+                listing=listing,
+                source=store_source,
+                config=config,
+                run_id=run_id,
+                stop=stop,
+                fetcher=fetcher,
+                counters=counters,
+                items=items,
+                items_by_id=items_by_id,
+                items_by_url=items_by_url,
+                rejects=rejects,
+                warnings=warnings,
+                fetched_urls=fetched_urls,
+                saved_pages=saved_pages,
+                detail_budget=detail_budget,
+            )
+        except StorageFullError as exc:
+            # Sin espacio no se sigue: una corrida con el volumen al 100 %
+            # deja a SQLite esperando y el operador no ve la causa.
+            error = str(exc)
+            warnings.append(error)
+            listing_errors.append((label, error))
+            listing_stats.append(
+                {
+                    "label": label,
+                    "url": listing.url,
+                    "categorySlug": listing.category_slug,
+                    "items": len(items) - before,
+                    "error": error,
+                    "complete": False,
+                }
+            )
+            all_complete = False
+            break
         detail_budget = max(0, detail_budget - details_used)
         listing_stats.append(
             {
@@ -154,17 +190,20 @@ async def execute(
         if not listing_complete:
             all_complete = False
 
-    if any(detail == "stopped by request" for _, detail in listing_errors):
-        # Una parada pedida por el usuario siempre deja la corrida en failed,
-        # sin importar cuántas categorías alcancen a arrancar.
-        error = "stopped by request"
-    elif listing_errors and len(listing_errors) >= len(listings):
-        # Con un solo listado el error se reporta tal cual (los tests y las
-        # alertas dependen de ese texto); con varios se prefija la categoría.
-        if len(listing_errors) == 1:
-            error = listing_errors[0][1]
-        else:
-            error = "; ".join(f"{label}: {detail}" for label, detail in listing_errors)
+    if error is None:
+        if any(detail == "stopped by request" for _, detail in listing_errors):
+            # Una parada pedida por el usuario siempre deja la corrida en failed,
+            # sin importar cuántas categorías alcancen a arrancar.
+            error = "stopped by request"
+        elif listing_errors and len(listing_errors) >= len(listings):
+            # Con un solo listado el error se reporta tal cual (los tests y las
+            # alertas dependen de ese texto); con varios se prefija la categoría.
+            if len(listing_errors) == 1:
+                error = listing_errors[0][1]
+            else:
+                error = "; ".join(
+                    f"{label}: {detail}" for label, detail in listing_errors
+                )
 
     status = RUN_STATUS_FAILED if error else RUN_STATUS_SUCCESS
     # A truncated crawl means "we did not look at everything", so the catalog
@@ -308,6 +347,16 @@ async def _crawl_listing(
         fetched = await fetcher.fetch(url)
         if not fetched.ok:
             counters.pages_failed += 1
+            if fetched.body:
+                saved_pages = await _persist_page(
+                    settings,
+                    run_id,
+                    url=url,
+                    html=fetched.body,
+                    saved_pages=saved_pages,
+                    kind="listing",
+                    failed=True,
+                )
             return (
                 f"page {url} failed: {fetched.error or f'HTTP {fetched.status}'}",
                 False,
@@ -331,12 +380,14 @@ async def _crawl_listing(
                 0,
             )
 
-        saved_pages += 1
-        await asyncio.to_thread(
-            repo.save_page, settings.db_path, run_id, url=url, html=fetched.body
-        )
-        await asyncio.to_thread(
-            save_page_html, settings.runs_dir / str(run_id), saved_pages, url, fetched.body
+        saved_pages = await _persist_page(
+            settings,
+            run_id,
+            url=url,
+            html=fetched.body,
+            saved_pages=saved_pages,
+            kind="listing",
+            first_listing_page=page_index == 1,
         )
 
         try:
@@ -528,6 +579,16 @@ async def _crawl(
                 if discovery:
                     complete = False
                 counters.pages_failed += 1
+                if fetched.body:
+                    saved_pages = await _persist_page(
+                        settings,
+                        run_id,
+                        url=candidate,
+                        html=fetched.body,
+                        saved_pages=saved_pages,
+                        kind="detail",
+                        failed=True,
+                    )
                 warnings.append(
                     f"crawl page {candidate} failed: "
                     f"{fetched.error or f'HTTP {fetched.status}'}"
@@ -540,34 +601,51 @@ async def _crawl(
                 if discovery:
                     complete = False
                 counters.pages_failed += 1
+                saved_pages = await _persist_page(
+                    settings,
+                    run_id,
+                    url=candidate,
+                    html=fetched.body,
+                    saved_pages=saved_pages,
+                    kind="detail",
+                    failed=True,
+                )
                 warnings.append(f"crawl page {candidate}: {exc}")
                 continue
             if not detect_ok:
                 if discovery:
                     complete = False
                 counters.pages_failed += 1
+                saved_pages = await _persist_page(
+                    settings,
+                    run_id,
+                    url=candidate,
+                    html=fetched.body,
+                    saved_pages=saved_pages,
+                    kind="detail",
+                    failed=True,
+                )
                 warnings.append(
                     f"crawl page {candidate} did not match match.detect "
                     f"({spec.match.detect.selector!r})"
                 )
                 continue
 
-            saved_pages += 1
-            await asyncio.to_thread(
-                repo.save_page, settings.db_path, run_id, url=candidate, html=fetched.body
-            )
-            await asyncio.to_thread(
-                save_page_html,
-                settings.runs_dir / str(run_id),
-                saved_pages,
-                candidate,
-                fetched.body,
-            )
-
             # Detail pages are processed after every listing page in the
             # batch, so a item discovered later in the same batch can still be
             # enriched. A detail page is not a source of new items.
-            if _is_detail_candidate(spec, candidate, fetched.body, items_by_url):
+            is_detail = _is_detail_candidate(
+                spec, candidate, fetched.body, items_by_url
+            )
+            saved_pages = await _persist_page(
+                settings,
+                run_id,
+                url=candidate,
+                html=fetched.body,
+                saved_pages=saved_pages,
+                kind="detail" if is_detail else "listing",
+            )
+            if is_detail:
                 counters.pages_processed += 1
                 detail_pages.append((candidate, fetched.body))
                 continue
@@ -587,6 +665,15 @@ async def _crawl(
                 if discovery:
                     complete = False
                 counters.pages_failed += 1
+                saved_pages = await _persist_page(
+                    settings,
+                    run_id,
+                    url=candidate,
+                    html=fetched.body,
+                    saved_pages=saved_pages,
+                    kind="detail",
+                    failed=True,
+                )
                 warnings.append(f"crawl page {candidate}: {exc}")
                 continue
 
@@ -1030,3 +1117,87 @@ async def _finish_ingestion(
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+#: Espacio libre mínimo antes de guardar otra página. Por debajo se detiene la
+#: corrida con un error claro; llenar el volumen deja a SQLite esperando.
+MIN_FREE_BYTES = 50 * 1024 * 1024
+
+
+def _require_free_space(path: Path) -> None:
+    """Comprueba que queden al menos :data:`MIN_FREE_BYTES` en ``path``.
+
+    Recibe el directorio de datos del scraper. Lanza ``StorageFullError`` con
+    los MB restantes cuando el volumen está por llenarse, para que la corrida
+    termine con una causa visible en vez de congelarse.
+    """
+    free = shutil.disk_usage(path).free
+    if free < MIN_FREE_BYTES:
+        raise StorageFullError(
+            f"sin espacio en {path}: quedan {free // (1024 * 1024)} MB; "
+            "se detiene la corrida antes de llenar el volumen"
+        )
+
+
+async def _persist_page(
+    settings: Settings,
+    run_id: int,
+    *,
+    url: str,
+    html: str,
+    saved_pages: int,
+    kind: str,
+    failed: bool = False,
+    first_listing_page: bool = False,
+) -> int:
+    """Guarda una página según la política de almacenamiento de la corrida.
+
+    Recibe las settings, la corrida, la URL y el HTML ya descargados, el índice
+    de archivos guardados y el tipo de página (``listing`` o ``detail``).
+    Devuelve el índice actualizado.
+
+    El HTML de una ficha de detalle **no se persiste** por defecto: ya se usó
+    para enriquecer el ítem y guardarlo duplicaba cientos de MB por corrida.
+    Se guardan siempre los listados y las páginas fallidas (sin archivo en
+    ``none``); ``save_page_html="all"`` conserva todo para depurar.
+    """
+    policy = settings.save_page_html
+    if kind == "detail" and not failed and policy != "all":
+        return saved_pages
+
+    _require_free_space(settings.data_dir)
+    try:
+        await asyncio.to_thread(
+            repo.save_page, settings.db_path, run_id, url=url, html=html
+        )
+    except sqlite3.OperationalError as exc:
+        if "disk" in str(exc).lower() or "full" in str(exc).lower():
+            raise StorageFullError(
+                f"no se pudo guardar la página {url}: {exc}"
+            ) from exc
+        raise
+
+    wants_file = (
+        policy == "all"
+        or (failed and policy != "none")
+        or (policy == "listing" and kind == "listing" and first_listing_page)
+    )
+    if not wants_file:
+        return saved_pages
+
+    saved_pages += 1
+    try:
+        await asyncio.to_thread(
+            save_page_html,
+            settings.runs_dir / str(run_id),
+            saved_pages,
+            url,
+            html,
+        )
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise StorageFullError(
+                f"no se pudo escribir la página {url}: {exc}"
+            ) from exc
+        raise
+    return saved_pages

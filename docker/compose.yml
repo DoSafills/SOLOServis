@@ -184,6 +184,9 @@ services:
       SCRAPER_API_PORT: "8095"
       # Token propio del scraper (TAL-199): su API de control y /ingestion/*.
       SCRAPER_API_TOKEN: ${SCRAPER_TOKEN:-dev-scraper-token-solo-para-compose-local}
+      SCRAPER_MAX_CRAWL_PAGES: "600"
+      SCRAPER_PAGE_RETENTION_RUNS: "2"
+      SCRAPER_SAVE_PAGE_HTML: listing
       SCRAPER_RATE_LIMIT: 120/min
       INGESTION_API_URL: http://ingestion:8080
       INGESTION_API_TOKEN: ${SCRAPER_TOKEN:-dev-scraper-token-solo-para-compose-local}

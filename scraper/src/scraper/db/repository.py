@@ -8,6 +8,7 @@ them through ``asyncio.to_thread`` so the event loop is never blocked. WAL plus
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from collections.abc import Iterable, Sequence
 from contextlib import closing
@@ -466,6 +467,50 @@ def run_pages(db_path: str | Path, run_id: int) -> list[dict[str, Any]]:
             (run_id,),
         ).fetchall()
     return [{"url": row["external_url"], "html": row["raw_data"]} for row in rows]
+
+
+def prune_run_data(
+    db_path: str | Path,
+    *,
+    keep_runs: int = 2,
+    runs_dir: str | Path | None = None,
+) -> int:
+    """Borra páginas e ítems de las corridas más antiguas, por configuración.
+
+    El histórico de ``SCRAPE_RUN`` se conserva; se eliminan sus filas de
+    ``SCRAPED_DATA`` (páginas e ítems) y el directorio ``runs/<id>/pages`` para
+    que el volumen no crezca sin límite. Se guardan las ``keep_runs`` corridas
+    terminadas más recientes de **cada** configuración y todas las que estén
+    pendientes o en curso, así una corrida activa nunca pierde sus datos.
+    Recibe la ruta de la base, cuántas corridas conservar y el directorio de
+    corridas; devuelve cuántas corridas se podaron.
+    """
+    if keep_runs < 1:
+        return 0
+    with closing(connect(db_path)) as conn, conn:
+        rows = conn.execute(
+            "SELECT id, scraper_config_id, status FROM SCRAPE_RUN ORDER BY id DESC"
+        ).fetchall()
+        keep: set[int] = set()
+        kept_by_config: dict[int, int] = {}
+        for row in rows:
+            run_id = int(row["id"])
+            if row["status"] in {RUN_STATUS_PENDING, RUN_STATUS_RUNNING}:
+                keep.add(run_id)
+                continue
+            config_id = int(row["scraper_config_id"])
+            if kept_by_config.get(config_id, 0) < keep_runs:
+                kept_by_config[config_id] = kept_by_config.get(config_id, 0) + 1
+                keep.add(run_id)
+
+        old_ids = [int(row["id"]) for row in rows if int(row["id"]) not in keep]
+        for run_id in old_ids:
+            conn.execute("DELETE FROM SCRAPED_DATA WHERE scrape_run_id = ?", (run_id,))
+
+    if runs_dir is not None:
+        for run_id in old_ids:
+            shutil.rmtree(Path(runs_dir) / str(run_id) / "pages", ignore_errors=True)
+    return len(old_ids)
 
 
 def latest_run_for_config(db_path: str | Path, config_id: int) -> int | None:

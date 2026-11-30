@@ -70,3 +70,11 @@ class IngestionError(ScraperError):
         self.status = status
         prefix = f"HTTP {status} " if status else ""
         super().__init__(f"{prefix}{message}")
+
+
+class StorageFullError(ScraperError):
+    """El volumen del scraper no tiene espacio para guardar más páginas.
+
+    Corta la corrida con un mensaje claro en vez de dejar que SQLite o el
+    sistema de archivos se queden esperando con el disco al 100 %.
+    """
