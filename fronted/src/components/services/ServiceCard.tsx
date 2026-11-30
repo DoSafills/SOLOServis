@@ -31,6 +31,8 @@ export default function ServiceCard({
 }: Props) {
   const [adding, setAdding] = useState(false);
   const addingRef = useRef(false);
+  const providerInitial =
+    (service.provider.trim() || service.name.trim()).charAt(0).toUpperCase() || "?";
 
   /**
    * Agrega el servicio a la cesta evitando dobles clics con `addingRef`.
@@ -66,8 +68,13 @@ export default function ServiceCard({
             className="absolute inset-0 h-full w-full object-contain object-center p-2 transition-transform duration-500 group-hover:scale-[1.03] sm:p-3"
           />
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-sm font-medium text-slate-500">
-            Sin imagen
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 flex items-center justify-center bg-slate-50"
+          >
+            <span className="flex h-16 w-16 items-center justify-center rounded-full border border-slate-200 bg-white text-2xl font-semibold text-slate-400 shadow-sm">
+              {providerInitial}
+            </span>
           </div>
         )}
         <div className="absolute right-1 top-1 z-20 rounded-full border border-bd bg-surface/90 backdrop-blur-md">
